@@ -1,0 +1,8 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "src/app.ts": {
+      "includeFiles": "{public/**,node_modules/acorn/dist/acorn.js,node_modules/typescript/lib/typescript.js}"
+    }
+  }
+}

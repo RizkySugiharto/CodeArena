@@ -1,0 +1,181 @@
+import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { basename, dirname, join } from 'node:path';
+import { Hono } from 'hono';
+import { serveStatic } from '@hono/node-server/serve-static';
+import { getAuth } from './auth.js';
+import {
+  createBodyLimitMiddleware,
+  createCorsMiddleware,
+  createCsrfMiddleware,
+  createRateLimiter,
+  createSecurityHeaders,
+} from './middleware/security.js';
+import { attachSession, type AppVariables } from './middleware/auth.js';
+import { bootstrapRoutes } from './routes/bootstrap.js';
+import { meRoutes } from './routes/me.js';
+import { casesRoutes } from './routes/cases.js';
+import { lessonsRoutes } from './routes/lessons.js';
+import { partiesRoutes } from './routes/parties.js';
+import { tracesRoutes } from './routes/traces.js';
+import { notificationsRoutes } from './routes/notifications.js';
+import { aiRoutes } from './routes/ai.js';
+
+export const PAGE_ROUTES: Record<string, string> = {
+  '/': 'index.html',
+  '/login': 'login.html',
+  '/cases': 'cases.html',
+  '/case-overview': 'case-overview.html',
+  '/arena': 'arena.html',
+  '/case-results': 'case-results.html',
+  '/lessons': 'lessons.html',
+  '/lesson-overview': 'lesson-overview.html',
+  '/lesson-player': 'lesson-player.html',
+  '/party': 'party.html',
+  '/party-lobby': 'party-lobby.html',
+  '/party-results': 'party-results.html',
+  '/studio': 'studio.html',
+  '/trace': 'trace.html',
+  '/invite': 'invite.html',
+  '/stats': 'stats.html',
+  '/settings': 'settings.html',
+  '/404': '404.html',
+};
+
+async function serveHtmlFile(fileName: string) {
+  return readFile(join(process.cwd(), 'public', fileName), 'utf-8');
+}
+
+export function createApp() {
+  const app = new Hono<{ Variables: AppVariables }>();
+
+  // Global security headers
+  app.use('*', createSecurityHeaders());
+
+  // API security middleware
+  app.use('/api/*', createCorsMiddleware());
+  app.use('/api/v1/*', createCsrfMiddleware());
+  app.use('/api/v1/*', createBodyLimitMiddleware());
+  app.use(
+    '/api/v1/*',
+    createRateLimiter({ windowMs: 60_000, maxRequests: 120, keyPrefix: 'api' })
+  );
+  app.use(
+    '/api/v1/ai/*',
+    createRateLimiter({ windowMs: 60_000, maxRequests: 20, keyPrefix: 'ai' })
+  );
+
+  // Healthcheck
+  app.get('/api/health', (c) =>
+    c.json({
+      status: 'ok',
+      service: 'codearena-hono-fullstack',
+      timestamp: new Date().toISOString(),
+    })
+  );
+
+  // Better Auth Google OAuth 2.0 routes (/api/auth/*)
+  app.on(['POST', 'GET'], '/api/auth/*', (c) => {
+    const auth = getAuth();
+    return auth.handler(c.req.raw);
+  });
+
+  // Attach authenticated user session to all /api/v1/* routes
+  app.use('/api/v1/*', attachSession);
+
+  // Mount /api/v1/* REST & SSE routes
+  app.route('/api/v1/bootstrap', bootstrapRoutes);
+  app.route('/api/v1', meRoutes);
+  app.route('/api/v1/cases', casesRoutes);
+  app.route('/api/v1/lessons', lessonsRoutes);
+  app.route('/api/v1/parties', partiesRoutes);
+  app.route('/api/v1/traces', tracesRoutes);
+  app.route('/api/v1/notifications', notificationsRoutes);
+  app.route('/api/v1/ai', aiRoutes);
+
+  // Clean multi-page HTML routes -> dedicated public/*.html pages
+  for (const [routePath, htmlFile] of Object.entries(PAGE_ROUTES)) {
+    app.get(routePath, async (c) => {
+      const html = await serveHtmlFile(htmlFile);
+      return c.html(html);
+    });
+  }
+
+  // Dynamic permalink route for shared traces (/trace/:id)
+  app.get('/trace/:id', async (c) => {
+    const html = await serveHtmlFile('trace.html');
+    return c.html(html);
+  });
+
+
+  // Serve real compiler & AST parser browser bundles directly from node_modules
+  // Supports npm, pnpm (.pnpm store), and yarn via createRequire + cwd fallback.
+  const nodeRequire = createRequire(import.meta.url);
+  const resolveVendorBundle = (pkgName: string, relPath: string): string | null => {
+    const candidates: string[] = [];
+    try {
+      const entry = nodeRequire.resolve(pkgName);
+      candidates.push(join(dirname(entry), basename(relPath)));
+      candidates.push(join(dirname(entry), '..', relPath));
+    } catch {
+      // package not installed or not resolvable from module graph
+    }
+    candidates.push(join(process.cwd(), 'node_modules', pkgName, relPath));
+    for (const candidate of candidates) {
+      if (existsSync(candidate)) return candidate;
+    }
+    return null;
+  };
+
+  const VENDOR_SPECS: Record<string, { pkg: string; rel: string }> = {
+    'acorn.js': { pkg: 'acorn', rel: join('dist', 'acorn.js') },
+    'typescript.js': { pkg: 'typescript', rel: join('lib', 'typescript.js') },
+  };
+
+  app.get('/vendor/:file', async (c) => {
+    const file = c.req.param('file');
+    const spec = VENDOR_SPECS[file];
+    if (!spec) {
+      return c.json({ error: 'Vendor asset not found' }, 404);
+    }
+    const targetPath = resolveVendorBundle(spec.pkg, spec.rel);
+    if (!targetPath) {
+      return c.json(
+        { error: `Vendor bundle ${file} unavailable. Run npm install or pnpm install.` },
+        404
+      );
+    }
+    try {
+      const content = await readFile(targetPath, 'utf-8');
+      return c.body(content, 200, {
+        'Content-Type': 'application/javascript; charset=utf-8',
+        'Cache-Control': 'public, max-age=86400',
+      });
+    } catch {
+      return c.json({ error: `Failed to read vendor bundle ${file}.` }, 500);
+    }
+  });
+
+  // Serve static assets & direct .html files from ./public
+  app.use('/*', serveStatic({ root: './public' }));
+
+  // 404 fallback
+  app.get('*', async (c) => {
+    if (c.req.path.startsWith('/api/')) {
+      return c.json({ error: 'API route not found' }, 404);
+    }
+    const html = await serveHtmlFile('404.html');
+    return c.html(html, 404);
+  });
+
+  app.onError((err, c) => {
+    console.error('[CodeArena Error]', err);
+    return c.json({ error: err.message || 'Internal server error' }, 500);
+  });
+
+  return app;
+}
+
+const app = createApp();
+export default app;

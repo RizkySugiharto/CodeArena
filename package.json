@@ -1,0 +1,39 @@
+{
+  "name": "codearena-fullstack",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "dev:local": "tsx watch --env-file-if-exists=.env src/index.ts",
+    "start:local": "node --env-file-if-exists=.env dist/index.js",
+    "build:local": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit",
+    "db:push": "drizzle-kit push",
+    "db:generate": "drizzle-kit generate",
+    "db:seed": "tsx --env-file-if-exists=.env src/db/seed.ts",
+    "db:reset": "tsx --env-file-if-exists=.env src/db/reset.ts",
+    "test": "node --test --experimental-strip-types tests/**/*.test.ts"
+  },
+  "dependencies": {
+    "@google/genai": "^1.30.0",
+    "@hono/node-server": "^1.19.6",
+    "@hono/zod-validator": "^0.7.6",
+    "better-auth": "^1.7.29",
+    "dotenv": "^17.2.3",
+    "drizzle-orm": "^0.45.4",
+    "hono": "^4.13.23",
+    "nanoid": "^5.1.6",
+    "postgres": "^3.4.7",
+    "zod": "^4.6.7",
+    "acorn": "^8.15.0",
+    "typescript": "^5.9.3"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.0",
+    "drizzle-kit": "^0.31.8",
+    "tsx": "^4.21.0"
+  }
+}
