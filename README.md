@@ -40,7 +40,6 @@ CodeArena menggabungkan kekuatan visualisasi ala _Python Tutor_ dengan mekanik t
 | **Crime Scene Debugger** (_Drag-to-Fix Pointer_)    |      ❌      |         ❌          |    ✅ **(Eksklusif)**    |
 | Mode **Solo Training** + _Cloud Draft Auto-Save_    |      ❌      |         ✅          |            ✅            |
 | Mode **Party Multiplayer (1v1 – 5v5)**              |      ❌      |         ❌          |            ✅            |
-| **Turnamen** (Hingga 100 Pemain, Public/Private)    |      ❌      |    ✅ (Terbatas)    |            ✅            |
 | **AI Flow Explanation** dengan _Ethical Guardrails_ |      ❌      |         ❌          |            ✅            |
 | Tautan Berbagi Sesi Trace (_Shareable Traces_)      |      ✅      |         ❌          |            ✅            |
 
