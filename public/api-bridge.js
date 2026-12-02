@@ -1198,7 +1198,7 @@
       } else if (CURRENT_PAGE === 'cases') {
         const [res, inviteRes] = await Promise.all([
           API.getPageCases({ limit: 20, offset: 0 }),
-          apiFetch('/api/cases/invites/received').catch(() => ({ cases: [], count: 0 })),
+          API.listReceivedInvites().catch(() => ({ cases: [], count: 0 })),
         ]);
         applySessionBundle(res.session);
         caLazy.seed('cases', res);
@@ -1381,6 +1381,10 @@
 
       } else {
         const isSignedIn = await loadSessionFromApi();
+        if (isSignedIn && CURRENT_PAGE === 'auth') {
+          goTo('/stats');
+          return;
+        }
         if (!isSignedIn && PROTECTED_ROUTES.includes(CURRENT_PAGE)) {
           goTo('/login');
           return;

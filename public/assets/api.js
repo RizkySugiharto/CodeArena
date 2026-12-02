@@ -432,6 +432,7 @@
       return res;
     },
     listMyInvites: () => request('/api/v1/cases/invites/mine', { method: 'GET' }),
+    listReceivedInvites: () => request('/api/v1/cases/invites/received', { method: 'GET' }),
     inviteToCase: (id, handle, role = 'Solver') =>
       request(`/api/v1/cases/${encodeURIComponent(id)}/invite`, {
         method: 'POST',
