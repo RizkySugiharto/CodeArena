@@ -75,32 +75,45 @@
 
   function inferLabelForRequest(path, method) {
     const m = String(method || 'GET').toUpperCase();
-    if (path.includes('/sign-in/social')) return 'Redirecting to OAuth...';
+    if (path.includes('/sign-in/social')) return 'Opening sign-in...';
     if (path.includes('/sign-out')) return 'Signing out...';
-    if (path.includes('/submit')) return 'Submitting solution...';
-    if (path.includes('/ai/explain')) return 'Analyzing step with AI...';
-    if (path.includes('/draft')) return 'Saving draft...';
+    if (path.includes('/submit')) return 'Checking your solution...';
+    if (path.includes('/draft')) return 'Saving progress...';
     if (path.includes('/select-language')) return 'Switching language...';
-    if (path.includes('/complete')) return 'Completing module...';
-    if (path.includes('/parties') && path.includes('/messages')) return 'Sending message...';
+    if (path.includes('/complete')) return 'Saving lesson progress...';
+    if (path.includes('/parties') && path.includes('/chat')) return m === 'POST' ? 'Sending message...' : 'Loading chat...';
+    if (path.includes('/parties') && path.includes('/team')) return 'Switching team...';
     if (path.includes('/parties') && path.includes('/ready')) return 'Updating ready status...';
-    if (path.includes('/parties') && path.includes('/start')) return 'Starting battle...';
+    if (path.includes('/parties') && path.includes('/start')) return 'Starting match...';
+    if (path.includes('/parties') && path.includes('/leave')) return 'Leaving party...';
+    if (path.includes('/parties') && path.includes('/finish')) return 'Saving match results...';
     if (path.includes('/parties') && path.includes('/join')) return 'Joining party...';
     if (path.includes('/parties') && m === 'POST') return 'Creating party...';
+    if (path.includes('/parties') && m === 'PATCH') return 'Updating party settings...';
+    if (path.includes('/parties') && m === 'GET') return 'Loading party room...';
     if (path.includes('/settings')) return m === 'PATCH' ? 'Saving settings...' : 'Loading settings...';
     if (path.includes('/account') && m === 'DELETE') return 'Deleting account...';
-    if (path.includes('/heatmap')) return 'Calculating heatmap...';
-    if (path.includes('/traces')) return m === 'POST' ? 'Sharing trace...' : 'Loading trace...';
-    if (path.includes('/invite')) return m === 'DELETE' ? 'Revoking invite...' : 'Sending invite...';
-    if (path.includes('/cases') && m === 'POST') return 'Creating case...';
-    if (path.includes('/cases') && m === 'PATCH') return 'Updating case...';
-    if (path.includes('/cases') && m === 'DELETE') return 'Deleting case...';
+    if (path.includes('/heatmap')) return 'Loading activity...';
+    if (path.includes('/stats/')) return 'Loading player stats...';
+    if (path.includes('/me')) return 'Loading profile...';
+    if (path.includes('/traces')) return m === 'POST' ? 'Creating share link...' : 'Loading shared run...';
+    if (path.includes('/cases/validate-tests')) return 'Typechecking & dry-running tests...';
+    if (path.includes('/cases/join/')) return 'Joining challenge...';
+    if (path.includes('/invite')) return m === 'DELETE' ? 'Revoking invite...' : m === 'POST' ? 'Sending invite...' : 'Loading invites...';
+    if (path.includes('/solutions')) return 'Loading solutions...';
+    if (path.includes('/cases') && m === 'POST') return 'Creating challenge...';
+    if (path.includes('/cases') && m === 'PATCH') return 'Updating challenge...';
+    if (path.includes('/cases') && m === 'DELETE') return 'Deleting challenge...';
+    if (path.includes('/cases/') && m === 'GET') return 'Loading challenge...';
+    if (path.includes('/cases') && m === 'GET') return 'Loading challenges...';
     if (path.includes('/lessons') && m === 'POST') return 'Creating lesson...';
     if (path.includes('/lessons') && m === 'PATCH') return 'Updating lesson...';
     if (path.includes('/lessons') && m === 'DELETE') return 'Deleting lesson...';
-    if (path.includes('/notifications')) return 'Syncing notifications...';
-    if (m === 'GET') return 'Loading data...';
-    return 'Processing...';
+    if (path.includes('/lessons/') && m === 'GET') return 'Loading lesson...';
+    if (path.includes('/lessons') && m === 'GET') return 'Loading lessons...';
+    if (path.includes('/notifications')) return m === 'PATCH' ? 'Marking as read...' : 'Loading notifications...';
+    if (m === 'GET') return 'Loading...';
+    return 'Saving...';
   }
 
   if (typeof document !== 'undefined') {
@@ -170,10 +183,14 @@
     }
 
     try {
+      const csrfMatch = typeof document !== 'undefined' ? document.cookie.match(/(?:^|;\s*)ca_csrf=([^;]+)/) : null;
+      const csrfToken = csrfMatch ? decodeURIComponent(csrfMatch[1]) : '';
       const res = await fetch(path, {
         credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+          ...(csrfToken ? { 'X-CSRF-Token': csrfToken } : {}),
           ...(options.headers || {}),
         },
         ...options,
@@ -206,8 +223,75 @@
     }
   }
 
+  // Short-TTL sessionStorage cache for read-heavy catalog endpoints (cases, lessons)
+  const CATALOG_CACHE_TTL_MS = 30_000;
+  function readCatalogCache(key) {
+    try {
+      const raw = sessionStorage.getItem(key);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || Date.now() - parsed.ts > CATALOG_CACHE_TTL_MS) return null;
+      return parsed.data;
+    } catch {
+      return null;
+    }
+  }
+  function writeCatalogCache(key, data) {
+    try {
+      sessionStorage.setItem(key, JSON.stringify({ ts: Date.now(), data }));
+    } catch {}
+  }
+  function clearCatalogCache(key) {
+    try {
+      if (key) sessionStorage.removeItem(key);
+      else {
+        sessionStorage.removeItem('ca_cache_cases');
+        sessionStorage.removeItem('ca_cache_lessons');
+      }
+    } catch {}
+  }
+
+  function toQuery(params) {
+    if (!params || typeof params !== 'object') return '';
+    const qs = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) {
+      if (v === undefined || v === null || v === '' || v === 'All') continue;
+      qs.set(k, String(v));
+    }
+    const str = qs.toString();
+    return str ? `?${str}` : '';
+  }
+
   global.CodeArenaAPI = {
     request,
+    clearCatalogCache,
+
+    // Page-Scoped BFF Endpoints (1 single HTTP request per page)
+    getPageLanding: () => request('/api/v1/pages/landing', { method: 'GET' }),
+    getPageCases: (params) => request(`/api/v1/pages/cases${toQuery(params)}`, { method: 'GET' }),
+    getPageLessons: (params) => request(`/api/v1/pages/lessons${toQuery(params)}`, { method: 'GET' }),
+    getPageStats: () => request('/api/v1/pages/stats', { method: 'GET' }),
+    getPageStudio: () => request('/api/v1/pages/studio', { method: 'GET' }),
+    getPagePartyHub: () => request('/api/v1/pages/party-hub', { method: 'GET' }),
+    getPagePartyLobby: (code) =>
+      request(`/api/v1/pages/party-lobby/${encodeURIComponent(code)}`, { method: 'GET' }),
+    getPagePartyResults: (code) =>
+      request(`/api/v1/pages/party-results/${encodeURIComponent(code)}`, { method: 'GET' }),
+    getPageTrace: (id) =>
+      request(`/api/v1/pages/trace/${encodeURIComponent(id)}`, { method: 'GET' }),
+    getPageSettings: () => request('/api/v1/pages/settings', { method: 'GET' }),
+
+    // Paginated Lazy-Load Endpoints
+    listCasesPage: (params) =>
+      request(`/api/v1/cases${toQuery(params)}`, { method: 'GET', silent: Boolean(params && params.offset > 0) }),
+    listLessonsPage: (params) =>
+      request(`/api/v1/lessons${toQuery(params)}`, { method: 'GET', silent: Boolean(params && params.offset > 0) }),
+    listSolvedCases: (params) =>
+      request(`/api/v1/me/solved-cases${toQuery(params)}`, { method: 'GET', silent: Boolean(params && params.offset > 0) }),
+    listPartyHistory: (params) =>
+      request(`/api/v1/parties/history${toQuery(params)}`, { method: 'GET', silent: Boolean(params && params.offset > 0) }),
+    listNotificationsPage: (params) =>
+      request(`/api/v1/notifications${toQuery(params)}`, { method: 'GET', silent: Boolean(params && params.offset > 0) }),
 
     // Auth (Better Auth Google & GitHub OAuth 2.0)
     signInWithGoogle: (callbackURL = '/cases') =>
@@ -233,7 +317,15 @@
     deleteAccount: () => request('/api/v1/account', { method: 'DELETE' }),
 
     // Cases, Per-Language Selection, Drafts, Submissions, Solutions & Invites
-    listCases: () => request('/api/v1/cases', { method: 'GET' }),
+    listCases: async (forceRefresh = false) => {
+      if (!forceRefresh) {
+        const cached = readCatalogCache('ca_cache_cases');
+        if (cached) return cached;
+      }
+      const res = await request('/api/v1/cases', { method: 'GET' });
+      writeCatalogCache('ca_cache_cases', res);
+      return res;
+    },
     getCase: (idOrSlug) =>
       request(`/api/v1/cases/${encodeURIComponent(idOrSlug)}`, { method: 'GET' }),
     selectCaseLanguage: (id, language) =>
@@ -243,25 +335,42 @@
       }),
     getCaseSolutions: (id) =>
       request(`/api/v1/cases/${encodeURIComponent(id)}/solutions`, { method: 'GET' }),
-    createCase: (payload) =>
-      request('/api/v1/cases', { method: 'POST', body: JSON.stringify(payload) }),
-    updateCase: (id, payload) =>
-      request(`/api/v1/cases/${encodeURIComponent(id)}`, {
-        method: 'PATCH',
+    validateCaseTests: (payload) =>
+      request('/api/v1/cases/validate-tests', {
+        method: 'POST',
         body: JSON.stringify(payload),
       }),
-    deleteCase: (id) =>
-      request(`/api/v1/cases/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    createCase: async (payload) => {
+      const res = await request('/api/v1/cases', { method: 'POST', body: JSON.stringify(payload) });
+      clearCatalogCache('ca_cache_cases');
+      return res;
+    },
+    updateCase: async (id, payload) => {
+      const res = await request(`/api/v1/cases/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      });
+      clearCatalogCache('ca_cache_cases');
+      return res;
+    },
+    deleteCase: async (id) => {
+      const res = await request(`/api/v1/cases/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      clearCatalogCache('ca_cache_cases');
+      return res;
+    },
     saveDraft: (id, draftCode, status, language = 'javascript') =>
       request(`/api/v1/cases/${encodeURIComponent(id)}/draft`, {
         method: 'PUT',
         body: JSON.stringify({ draftCode, status, language }),
       }),
-    submitCase: (id, payload) =>
-      request(`/api/v1/cases/${encodeURIComponent(id)}/submit`, {
+    submitCase: async (id, payload) => {
+      const res = await request(`/api/v1/cases/${encodeURIComponent(id)}/submit`, {
         method: 'POST',
         body: JSON.stringify(payload),
-      }),
+      });
+      clearCatalogCache('ca_cache_cases');
+      return res;
+    },
     listMyInvites: () => request('/api/v1/cases/invites/mine', { method: 'GET' }),
     inviteToCase: (id, handle, role = 'Solver') =>
       request(`/api/v1/cases/${encodeURIComponent(id)}/invite`, {
@@ -279,23 +388,43 @@
       }),
 
     // Lessons & Modules
-    listLessons: () => request('/api/v1/lessons', { method: 'GET' }),
+    listLessons: async (forceRefresh = false) => {
+      if (!forceRefresh) {
+        const cached = readCatalogCache('ca_cache_lessons');
+        if (cached) return cached;
+      }
+      const res = await request('/api/v1/lessons', { method: 'GET' });
+      writeCatalogCache('ca_cache_lessons', res);
+      return res;
+    },
     getLesson: (id) =>
       request(`/api/v1/lessons/${encodeURIComponent(id)}`, { method: 'GET' }),
-    createLesson: (payload) =>
-      request('/api/v1/lessons', { method: 'POST', body: JSON.stringify(payload) }),
-    updateLesson: (id, payload) =>
-      request(`/api/v1/lessons/${encodeURIComponent(id)}`, {
+    createLesson: async (payload) => {
+      const res = await request('/api/v1/lessons', { method: 'POST', body: JSON.stringify(payload) });
+      clearCatalogCache('ca_cache_lessons');
+      return res;
+    },
+    updateLesson: async (id, payload) => {
+      const res = await request(`/api/v1/lessons/${encodeURIComponent(id)}`, {
         method: 'PATCH',
         body: JSON.stringify(payload),
-      }),
-    deleteLesson: (id) =>
-      request(`/api/v1/lessons/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-    completeModule: (lessonId, moduleId, language = 'javascript') =>
-      request(
+      });
+      clearCatalogCache('ca_cache_lessons');
+      return res;
+    },
+    deleteLesson: async (id) => {
+      const res = await request(`/api/v1/lessons/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      clearCatalogCache('ca_cache_lessons');
+      return res;
+    },
+    completeModule: async (lessonId, moduleId, language = 'javascript') => {
+      const res = await request(
         `/api/v1/lessons/${encodeURIComponent(lessonId)}/modules/${encodeURIComponent(moduleId)}/complete`,
         { method: 'POST', body: JSON.stringify({ language }) }
-      ),
+      );
+      clearCatalogCache('ca_cache_lessons');
+      return res;
+    },
 
     // Party Hub, Lobby, Chat & Real-Time SSE
     getLatestParty: () => request('/api/v1/parties', { method: 'GET' }),
@@ -339,8 +468,10 @@
         method: 'POST',
         body: JSON.stringify(payload),
       }),
-    openPartyStream: (code) =>
-      new EventSource(`/api/v1/parties/${encodeURIComponent(code)}/stream`),
+    openPartyStream: (code, opts) => {
+      const qs = opts && opts.skipInit ? '?skipInit=1' : '';
+      return new EventSource(`/api/v1/parties/${encodeURIComponent(code)}/stream${qs}`);
+    },
 
     // Shared Traces
     getTrace: (id) =>
@@ -355,10 +486,5 @@
         method: 'PATCH',
         body: '{}',
       }),
-
-    // Gemini AI Explanations (Supabase Cached)
-    listAiExplanations: () => request('/api/v1/ai/explanations', { method: 'GET' }),
-    explainStep: (payload) =>
-      request('/api/v1/ai/explain-step', { method: 'POST', body: JSON.stringify(payload) }),
   };
 })(window);

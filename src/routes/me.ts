@@ -1,9 +1,11 @@
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import { z } from 'zod';
-import { and, eq, gte } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray } from 'drizzle-orm';
 import { getDb, schema } from '../db/index.js';
 import { requireAuth, type AppVariables } from '../middleware/auth.js';
+import { parsePagination } from '../lib/http.js';
+import { computeUserHeatmap, queryUserSolvedCases } from '../lib/queries.js';
 
 export const meRoutes = new Hono<{ Variables: AppVariables }>();
 
@@ -22,173 +24,58 @@ const updateSettingsSchema = z.object({
 meRoutes.get('/me', requireAuth, async (c) => {
   const user = c.get('user')!;
   const db = getDb();
-  const [stats] = await db
-    .select()
-    .from(schema.userStats)
-    .where(eq(schema.userStats.userId, user.id))
-    .limit(1);
-  const [settings] = await db
-    .select()
-    .from(schema.userSettings)
-    .where(eq(schema.userSettings.userId, user.id))
-    .limit(1);
+  const [statsRows, settingsRows, activePartyRows] = await Promise.all([
+    db.select().from(schema.userStats).where(eq(schema.userStats.userId, user.id)).limit(1),
+    db.select().from(schema.userSettings).where(eq(schema.userSettings.userId, user.id)).limit(1),
+    db
+      .select({
+        code: schema.parties.code,
+        status: schema.parties.status,
+        mode: schema.parties.mode,
+        caseId: schema.parties.caseId,
+        language: schema.parties.language,
+        startedAt: schema.parties.startedAt,
+        endsAt: schema.parties.endsAt,
+      })
+      .from(schema.partyMembers)
+      .innerJoin(schema.parties, eq(schema.partyMembers.partyCode, schema.parties.code))
+      .where(
+        and(
+          eq(schema.partyMembers.userId, user.id),
+          inArray(schema.parties.status, ['WAITING', 'IN_PROGRESS'])
+        )
+      )
+      .orderBy(desc(schema.partyMembers.joinedAt))
+      .limit(1),
+  ]);
 
-  return c.json({ user, stats, settings });
+  const activeParty = activePartyRows[0]
+    ? {
+        ...activePartyRows[0],
+        startedAt: activePartyRows[0].startedAt ? activePartyRows[0].startedAt.toISOString() : null,
+        endsAt: activePartyRows[0].endsAt ? activePartyRows[0].endsAt.toISOString() : null,
+      }
+    : null;
+
+  return c.json({
+    user,
+    stats: statsRows[0],
+    settings: settingsRows[0],
+    activeParty,
+  });
 });
 
 meRoutes.get('/me/heatmap', requireAuth, async (c) => {
   const user = c.get('user')!;
-  const db = getDb();
+  const heatmap = await computeUserHeatmap(user.id);
+  return c.json({ heatmap });
+});
 
-  const DAYS = 182;
-  const todayUtc = new Date();
-  todayUtc.setUTCHours(0, 0, 0, 0);
-  const startUtc = new Date(todayUtc);
-  startUtc.setUTCDate(startUtc.getUTCDate() - (DAYS - 1));
-
-  const toDateKey = (d: Date) => d.toISOString().slice(0, 10);
-
-  const [acceptedSubs, completedLessons, partyRows] = await Promise.all([
-    db
-      .select({ createdAt: schema.submissions.createdAt })
-      .from(schema.submissions)
-      .where(
-        and(
-          eq(schema.submissions.userId, user.id),
-          eq(schema.submissions.status, 'ACCEPTED'),
-          gte(schema.submissions.createdAt, startUtc)
-        )
-      ),
-    db
-      .select({
-        completedAt: schema.lessonProgress.completedAt,
-        updatedAt: schema.lessonProgress.updatedAt,
-      })
-      .from(schema.lessonProgress)
-      .where(
-        and(
-          eq(schema.lessonProgress.userId, user.id),
-          eq(schema.lessonProgress.completed, true)
-        )
-      ),
-    db
-      .select({ createdAt: schema.partyHistory.createdAt })
-      .from(schema.partyHistory)
-      .where(
-        and(
-          eq(schema.partyHistory.userId, user.id),
-          gte(schema.partyHistory.createdAt, startUtc)
-        )
-      ),
-  ]);
-
-  const bucket = new Map<string, { solves: number; lessons: number; parties: number }>();
-  const ensureBucket = (key: string) => {
-    let entry = bucket.get(key);
-    if (!entry) {
-      entry = { solves: 0, lessons: 0, parties: 0 };
-      bucket.set(key, entry);
-    }
-    return entry;
-  };
-
-  for (const row of acceptedSubs) {
-    if (!row.createdAt) continue;
-    ensureBucket(toDateKey(new Date(row.createdAt))).solves += 1;
-  }
-
-  for (const row of completedLessons) {
-    const dt = row.completedAt ?? row.updatedAt;
-    if (!dt) continue;
-    const d = new Date(dt);
-    if (d < startUtc) continue;
-    ensureBucket(toDateKey(d)).lessons += 1;
-  }
-
-  for (const row of partyRows) {
-    if (!row.createdAt) continue;
-    ensureBucket(toDateKey(new Date(row.createdAt))).parties += 1;
-  }
-
-  const days: Array<{
-    date: string;
-    solves: number;
-    lessons: number;
-    parties: number;
-    total: number;
-    level: number;
-  }> = [];
-
-  let totalContributions = 0;
-  let activeDays = 0;
-  let totalSolves = 0;
-  let totalLessons = 0;
-  let totalParties = 0;
-  let peakDay: { date: string; total: number } | null = null;
-  let longestStreak = 0;
-  let runningStreak = 0;
-
-  for (let i = 0; i < DAYS; i++) {
-    const d = new Date(startUtc);
-    d.setUTCDate(startUtc.getUTCDate() + i);
-    const dateKey = toDateKey(d);
-    const counts = bucket.get(dateKey) ?? { solves: 0, lessons: 0, parties: 0 };
-    const total = counts.solves + counts.lessons + counts.parties;
-    const level = total === 0 ? 0 : total === 1 ? 1 : total === 2 ? 2 : total <= 4 ? 3 : 4;
-
-    days.push({
-      date: dateKey,
-      solves: counts.solves,
-      lessons: counts.lessons,
-      parties: counts.parties,
-      total,
-      level,
-    });
-
-    totalContributions += total;
-    totalSolves += counts.solves;
-    totalLessons += counts.lessons;
-    totalParties += counts.parties;
-
-    if (total > 0) {
-      activeDays += 1;
-      runningStreak += 1;
-      if (runningStreak > longestStreak) longestStreak = runningStreak;
-      if (!peakDay || total >= peakDay.total) {
-        peakDay = { date: dateKey, total };
-      }
-    } else {
-      runningStreak = 0;
-    }
-  }
-
-  // Current streak: consecutive active days ending today, or ending yesterday if today has 0
-  let currentStreak = 0;
-  let idx = days.length - 1;
-  if (idx >= 0 && days[idx].total === 0) idx -= 1;
-  while (idx >= 0 && days[idx].total > 0) {
-    currentStreak += 1;
-    idx -= 1;
-  }
-
-  return c.json({
-    heatmap: {
-      days,
-      summary: {
-        totalContributions,
-        activeDays,
-        totalDays: DAYS,
-        currentStreak,
-        longestStreak,
-        peakDay,
-        totals: {
-          solves: totalSolves,
-          lessons: totalLessons,
-          parties: totalParties,
-        },
-      },
-    },
-  });
+meRoutes.get('/me/solved-cases', requireAuth, async (c) => {
+  const user = c.get('user')!;
+  const { limit, offset } = parsePagination(c, 20, 100);
+  const page = await queryUserSolvedCases({ userId: user.id, limit, offset });
+  return c.json({ cases: page.items, ...page });
 });
 
 meRoutes.get('/settings', requireAuth, async (c) => {

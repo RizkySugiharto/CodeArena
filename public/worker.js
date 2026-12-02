@@ -13,6 +13,7 @@ const MAX_STEPS = 2000;
 const ALLOWLISTED_VENDORS = new Set([
   '/vendor/acorn.js',
   '/vendor/typescript.js',
+  '/testkit.js',
   'https://cdn.jsdelivr.net/npm/acorn@8.15.0/dist/acorn.js',
   'https://cdn.jsdelivr.net/npm/typescript@5.9.3/lib/typescript.js',
   'https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js',
@@ -22,6 +23,7 @@ const _nativeImportScripts = typeof self.importScripts === 'function' ? self.imp
 
 let acornLoaded = false;
 let tsLoaded = false;
+let testkitLoaded = false;
 let pyodideReadyPromise = null;
 
 function safeLoadVendor(url) {
@@ -35,15 +37,21 @@ function safeLoadVendor(url) {
 }
 
 // Tier 1: Local node_modules bundle (/vendor/*) -> Tier 2: Allowlisted jsDelivr CDN fallback
+// Load lightweight Acorn + @codearena/testkit upfront; lazy-load TypeScript (~9MB) only when needed.
 acornLoaded =
   (safeLoadVendor('/vendor/acorn.js') && typeof self.acorn !== 'undefined') ||
   (safeLoadVendor('https://cdn.jsdelivr.net/npm/acorn@8.15.0/dist/acorn.js') &&
     typeof self.acorn !== 'undefined');
+testkitLoaded = safeLoadVendor('/testkit.js') && typeof self.CodeArenaTestKit !== 'undefined';
 
-tsLoaded =
-  (safeLoadVendor('/vendor/typescript.js') && typeof self.ts !== 'undefined') ||
-  (safeLoadVendor('https://cdn.jsdelivr.net/npm/typescript@5.9.3/lib/typescript.js') &&
-    typeof self.ts !== 'undefined');
+function ensureTypeScriptLoaded() {
+  if (tsLoaded && typeof self.ts !== 'undefined') return true;
+  tsLoaded =
+    (safeLoadVendor('/vendor/typescript.js') && typeof self.ts !== 'undefined') ||
+    (safeLoadVendor('https://cdn.jsdelivr.net/npm/typescript@5.9.3/lib/typescript.js') &&
+      typeof self.ts !== 'undefined');
+  return tsLoaded;
+}
 
 // Lock down importScripts for any user code executed afterwards
 self.importScripts = function () {
@@ -918,6 +926,7 @@ function instrumentJsWithAcorn(codeStr) {
 }
 
 function compileTypeScriptToJs(tsCode) {
+  ensureTypeScriptLoaded();
   if (typeof self.ts === 'undefined') {
     // Offline fallback: strip common TS parameter/return/variable type annotations preserving line numbers
     return tsCode
@@ -1648,20 +1657,43 @@ function compileUninstrumentedFn(codeStr, language) {
 function runSingleTest(caseObj, t, userFn) {
   const t0 = performance.now();
   const id = caseObj.id || '';
+  const limitMs = typeof t.timeLimitMs === 'number' && Number.isFinite(t.timeLimitMs) ? t.timeLimitMs : 50;
   try {
     // Generic algorithmic / Codewars-style test case: args[] + expected
     if (Array.isArray(t.args)) {
       const clonedArgs = structuredClone(t.args);
       const actual = userFn(...clonedArgs);
       const elapsedMs = Math.max(0.02, +(performance.now() - t0).toFixed(2));
-      const ok = deepEqual(actual, t.expected);
+      const isAutoExpected = Boolean(t.computeExpected) || t.expected === undefined;
+      const valueOk = isAutoExpected ? true : deepEqual(actual, t.expected);
+      const timeLimitExceeded = elapsedMs > limitMs;
+      const ok = valueOk && !timeLimitExceeded;
       let actualDisplay;
       try {
-        actualDisplay = JSON.stringify(actual);
+        actualDisplay =
+          self.CodeArenaTestKit && self.CodeArenaTestKit.formatValueDisplay
+            ? self.CodeArenaTestKit.formatValueDisplay(actual, t.expectedType, 96)
+            : JSON.stringify(actual);
       } catch {
         actualDisplay = String(actual);
       }
-      return { id: t.id, passed: ok, actualDisplay: actualDisplay ?? 'undefined', elapsedMs, leaks: 0, error: !ok };
+      return {
+        id: t.id,
+        suite: t.suite,
+        name: t.name,
+        passed: ok,
+        timeLimitExceeded,
+        timeLimitMs: limitMs,
+        actual,
+        actualDisplay: actualDisplay ?? 'undefined',
+        elapsedMs,
+        leaks: 0,
+        error: timeLimitExceeded
+          ? `TIME_LIMIT_EXCEEDED (${elapsedMs}ms > ${limitMs}ms)`
+          : !valueOk
+          ? `Expected ${t.expectedDisplay}, got ${actualDisplay ?? 'undefined'}`
+          : false,
+      };
     }
     if (t.treeSpec !== undefined || t.treeDepth !== undefined || id.includes('tree_dfs')) {
       const root = t.treeDepth ? buildSkewedTree(t.treeDepth) : (t.treeSpec ? structuredClone(t.treeSpec) : null);
@@ -1784,23 +1816,199 @@ function runSingleTest(caseObj, t, userFn) {
 // ----------------------------------------------------------------------------
 // 8. WORKER MESSAGE DISPATCHER
 // ----------------------------------------------------------------------------
+function buildDynamicTestsForCase(caseObj, lang, seedOpt) {
+  if (
+    !caseObj ||
+    typeof caseObj.testGeneratorCode !== 'string' ||
+    !caseObj.testGeneratorCode.trim() ||
+    !testkitLoaded ||
+    !self.CodeArenaTestKit
+  ) {
+    return caseObj && Array.isArray(caseObj.tests) ? caseObj.tests : [];
+  }
+
+  // Ensure TS compiler is loaded if generator uses TypeScript syntax
+  if (/:\s*[A-Za-z_][\w<>\[\]|\s]*[=),;]|\bas\s+[A-Za-z_]|\binterface\b|\btype\s+\w+\s*=/.test(caseObj.testGeneratorCode)) {
+    ensureTypeScriptLoaded();
+  }
+
+  const refSig =
+    (caseObj.fnSignatureByLang && (caseObj.fnSignatureByLang.typescript || caseObj.fnSignatureByLang.javascript)) ||
+    caseObj.fnSignature ||
+    '';
+  const execOut = self.CodeArenaTestKit.executeTestGenerator(caseObj.testGeneratorCode, {
+    fnSignature: refSig,
+    suiteTimeLimits: caseObj.suiteTimeLimits,
+    seed: seedOpt,
+    ts: typeof self.ts !== 'undefined' ? self.ts : null,
+  });
+
+  const tests = execOut.tests || [];
+  const needsExpected = tests.some((t) => t.computeExpected || t.expected === undefined);
+  if (needsExpected) {
+    // Prefer JS/TS reference solution for fast universal expected calculation, else active language solution
+    const solByLang = caseObj.solutionCodeByLang || {};
+    const refLang = solByLang.javascript
+      ? 'javascript'
+      : solByLang.typescript
+      ? 'typescript'
+      : solByLang[lang]
+      ? lang
+      : 'javascript';
+    const refCode = solByLang[refLang] || caseObj.solutionCode || '';
+    if (refCode.trim()) {
+      const { fn: refFn } = compileUninstrumentedFn(refCode, refLang);
+      for (const t of tests) {
+        if ((t.computeExpected || t.expected === undefined) && Array.isArray(t.args)) {
+          const refActual = refFn(...structuredClone(t.args));
+          t.expected = structuredClone(refActual);
+          const inferredType =
+            t.expectedType && t.expectedType !== 'inferred' && t.expectedType !== 'unknown'
+              ? t.expectedType
+              : self.CodeArenaTestKit.inferRuntimeType(refActual);
+          t.expectedType = inferredType;
+          t.expectedDisplay = self.CodeArenaTestKit.formatValueDisplay(refActual, inferredType, 96);
+          t.computeExpected = false;
+        }
+      }
+    }
+  }
+  return tests;
+}
+
 self.onmessage = function (e) {
-  const { runId, mode, caseObj, codeStr, language, vizInput } = e.data || {};
+  const { runId, mode, caseObj, codeStr, language, vizInput, seed, testGeneratorCode, fnSignature, suiteTimeLimits, solutionCode } = e.data || {};
   const lang = language || 'javascript';
 
+  // Dedicated Studio / Docs Test Suite Validation & Reference Solution Dry-Run mode
+  if (mode === 'validateTestSuite') {
+    try {
+      ensureTypeScriptLoaded();
+      if (!testkitLoaded || !self.CodeArenaTestKit) {
+        throw new Error('@codearena/testkit failed to load inside Worker.');
+      }
+      const validation = self.CodeArenaTestKit.validateTestGenerator(testGeneratorCode || '', {
+        fnSignature: fnSignature || '',
+        suiteTimeLimits,
+        seed: seed || 'codearena-studio-seed',
+        ts: typeof self.ts !== 'undefined' ? self.ts : null,
+        acorn: typeof self.acorn !== 'undefined' ? self.acorn : null,
+      });
+
+      if (!validation.ok) {
+        const firstErr = validation.diagnostics.find((d) => d.severity === 'error');
+        self.postMessage({
+          runId,
+          ok: false,
+          validation,
+          dryRun: null,
+          compiledTests: [],
+          error: firstErr ? `[${firstErr.code}] Line ${firstErr.line}: ${firstErr.message}` : 'Validation failed.',
+        });
+        return;
+      }
+
+      let dryRun = null;
+      let compiledTests = validation.generatedTests;
+      if (typeof solutionCode === 'string' && solutionCode.trim()) {
+        if (lang === 'javascript' || lang === 'typescript') {
+          dryRun = self.CodeArenaTestKit.dryRunWithReferenceSolution(validation.generatedTests, solutionCode, {
+            fnSignature: fnSignature || '',
+            ts: typeof self.ts !== 'undefined' ? self.ts : null,
+          });
+          compiledTests = dryRun.resolvedTests;
+        } else {
+          // Multi-language dry-run (Python / C++) via worker's real compiler
+          const { fn: refFn } = compileUninstrumentedFn(solutionCode, lang);
+          const resolvedTests = [];
+          const results = [];
+          let passedCount = 0;
+          let maxElapsedMs = 0;
+          for (const t of validation.generatedTests) {
+            const res = runSingleTest({ id: 'studio_dryrun' }, t, refFn);
+            if (res.elapsedMs > maxElapsedMs) maxElapsedMs = res.elapsedMs;
+            const isAuto = Boolean(t.computeExpected) || t.expected === undefined;
+            const resolvedExpected = isAuto ? structuredClone(res.actual) : t.expected;
+            const resolvedExpectedDisplay = isAuto
+              ? self.CodeArenaTestKit.formatValueDisplay(resolvedExpected, t.expectedType, 96)
+              : t.expectedDisplay;
+            const valueMatches = isAuto ? !res.error : deepEqual(res.actual, resolvedExpected);
+            const tle = res.elapsedMs > t.timeLimitMs;
+            const passed = valueMatches && !tle;
+            if (passed) passedCount++;
+            resolvedTests.push({
+              ...t,
+              expected: resolvedExpected,
+              expectedDisplay: resolvedExpectedDisplay,
+              computeExpected: false,
+            });
+            results.push({
+              id: t.id,
+              suite: t.suite,
+              name: t.name,
+              passed,
+              timeLimitExceeded: tle,
+              elapsedMs: res.elapsedMs,
+              timeLimitMs: t.timeLimitMs,
+              actualDisplay: res.actualDisplay,
+              expectedDisplay: resolvedExpectedDisplay,
+              error: tle
+                ? `TIME_LIMIT_EXCEEDED (${res.elapsedMs}ms > ${t.timeLimitMs}ms)`
+                : !valueMatches
+                ? res.error || `Expected ${resolvedExpectedDisplay}, got ${res.actualDisplay}`
+                : null,
+            });
+          }
+          const allPassed = resolvedTests.length > 0 && passedCount === resolvedTests.length;
+          dryRun = {
+            ok: allPassed,
+            allPassed,
+            error: allPassed ? null : `${resolvedTests.length - passedCount} of ${resolvedTests.length} test(s) failed against Reference Solution (${lang}).`,
+            passedCount,
+            totalCount: resolvedTests.length,
+            maxElapsedMs,
+            results,
+            resolvedTests,
+          };
+          compiledTests = resolvedTests;
+        }
+      }
+
+      self.postMessage({
+        runId,
+        ok: validation.ok && (!dryRun || dryRun.allPassed),
+        validation,
+        dryRun,
+        compiledTests,
+        error: dryRun && !dryRun.allPassed ? dryRun.error : null,
+      });
+    } catch (err) {
+      self.postMessage({
+        runId,
+        ok: false,
+        error: err && err.message ? err.message : String(err),
+      });
+    }
+    return;
+  }
+
   try {
-    // 1. Real compilation & execution of test suite (unless trace-only)
+    // 1. Build test suite (dynamic Codewars-style generator if present, else static snapshot)
+    let activeTests = caseObj && Array.isArray(caseObj.tests) ? caseObj.tests : [];
     let results = null;
     if (mode !== 'trace') {
+      if (caseObj && typeof caseObj.testGeneratorCode === 'string' && caseObj.testGeneratorCode.trim()) {
+        activeTests = buildDynamicTestsForCase(caseObj, lang, seed);
+      }
       const { fn: userFn } = compileUninstrumentedFn(codeStr, lang);
-      results = (caseObj.tests || []).map((t) => runSingleTest(caseObj, t, userFn));
+      results = activeTests.map((t) => runSingleTest(caseObj, t, userFn));
     }
 
     // 2. Real AST-instrumented step-by-step execution trace for the selected visualizer input
     const traceInputSpec = vizInput
       ? { ...vizInput, forTrace: true }
-      : caseObj.tests && caseObj.tests[0]
-      ? { ...caseObj.tests[0], forTrace: true }
+      : activeTests && activeTests[0]
+      ? { ...activeTests[0], forTrace: true }
       : { inputValues: [10, 20, 30], forTrace: true };
 
     const traceRun = executeAndTraceLanguage(
@@ -1816,6 +2024,7 @@ self.onmessage = function (e) {
       language: lang,
       compiler: lang === 'typescript' ? 'TypeScript 5.9 + Acorn AST' : lang === 'javascript' ? 'Acorn ES2022 AST' : lang === 'python' ? 'Python AST Stepper' : 'C++ Pointer/Heap Compiler',
       results,
+      generatedTests: activeTests,
       trace: traceRun.trace,
       stdout: traceRun.stdout,
       elapsedMs: traceRun.elapsedMs,

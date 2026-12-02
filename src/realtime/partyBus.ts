@@ -16,6 +16,7 @@ export interface PartyEventPayload {
   code: string;
   timestamp: string;
   data: unknown;
+  excludeUserId?: string;
 }
 
 class PartyRealtimeBus {

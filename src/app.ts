@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { basename, dirname, join } from 'node:path';
 import { Hono } from 'hono';
+import { compress } from 'hono/compress';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { getAuth } from './auth.js';
 import {
@@ -11,6 +12,7 @@ import {
   createCsrfMiddleware,
   createRateLimiter,
   createSecurityHeaders,
+  ensureCsrfCookieMiddleware,
 } from './middleware/security.js';
 import { attachSession, type AppVariables } from './middleware/auth.js';
 import { bootstrapRoutes } from './routes/bootstrap.js';
@@ -20,7 +22,7 @@ import { lessonsRoutes } from './routes/lessons.js';
 import { partiesRoutes } from './routes/parties.js';
 import { tracesRoutes } from './routes/traces.js';
 import { notificationsRoutes } from './routes/notifications.js';
-import { aiRoutes } from './routes/ai.js';
+import { pagesRoutes } from './routes/pages.js';
 
 export const PAGE_ROUTES: Record<string, string> = {
   '/': 'index.html',
@@ -36,22 +38,44 @@ export const PAGE_ROUTES: Record<string, string> = {
   '/party-lobby': 'party-lobby.html',
   '/party-results': 'party-results.html',
   '/studio': 'studio.html',
+  '/studio/cases/new': 'studio-case-editor.html',
+  '/studio/lessons/new': 'studio-lesson-editor.html',
   '/trace': 'trace.html',
   '/invite': 'invite.html',
   '/stats': 'stats.html',
   '/settings': 'settings.html',
+  '/docs': 'docs.html',
   '/404': '404.html',
 };
 
+const htmlCache = new Map<string, string>();
+const vendorCache = new Map<string, string>();
+const isProd = process.env.NODE_ENV === 'production';
+
 async function serveHtmlFile(fileName: string) {
-  return readFile(join(process.cwd(), 'public', fileName), 'utf-8');
+  if (isProd) {
+    const cached = htmlCache.get(fileName);
+    if (cached) return cached;
+  }
+  const content = await readFile(join(process.cwd(), 'public', fileName), 'utf-8');
+  if (isProd) htmlCache.set(fileName, content);
+  return content;
 }
 
 export function createApp() {
   const app = new Hono<{ Variables: AppVariables }>();
 
-  // Global security headers
+  // Gzip/Brotli compression for HTML, JS, CSS, and JSON payloads (skip SSE streams)
+  app.use('*', async (c, next) => {
+    if (c.req.path.endsWith('/stream')) {
+      return next();
+    }
+    return compress()(c, next);
+  });
+
+  // Global security headers & double-submit CSRF cookie issuance
   app.use('*', createSecurityHeaders());
+  app.use('*', ensureCsrfCookieMiddleware());
 
   // API security middleware
   app.use('/api/*', createCorsMiddleware());
@@ -60,10 +84,6 @@ export function createApp() {
   app.use(
     '/api/v1/*',
     createRateLimiter({ windowMs: 60_000, maxRequests: 120, keyPrefix: 'api' })
-  );
-  app.use(
-    '/api/v1/ai/*',
-    createRateLimiter({ windowMs: 60_000, maxRequests: 20, keyPrefix: 'ai' })
   );
 
   // Healthcheck
@@ -92,12 +112,13 @@ export function createApp() {
   app.route('/api/v1/parties', partiesRoutes);
   app.route('/api/v1/traces', tracesRoutes);
   app.route('/api/v1/notifications', notificationsRoutes);
-  app.route('/api/v1/ai', aiRoutes);
+  app.route('/api/v1/pages', pagesRoutes);
 
   // Clean multi-page HTML routes -> dedicated public/*.html pages
   for (const [routePath, htmlFile] of Object.entries(PAGE_ROUTES)) {
     app.get(routePath, async (c) => {
       const html = await serveHtmlFile(htmlFile);
+      c.header('Cache-Control', isProd ? 'public, max-age=60, stale-while-revalidate=300' : 'no-cache');
       return c.html(html);
     });
   }
@@ -105,6 +126,19 @@ export function createApp() {
   // Dynamic permalink route for shared traces (/trace/:id)
   app.get('/trace/:id', async (c) => {
     const html = await serveHtmlFile('trace.html');
+    return c.html(html);
+  });
+
+  // Dynamic routes for dedicated Creator Studio Case & Lesson Editors
+  app.get('/studio/cases/:id/edit', async (c) => {
+    const html = await serveHtmlFile('studio-case-editor.html');
+    c.header('Cache-Control', isProd ? 'public, max-age=60, stale-while-revalidate=300' : 'no-cache');
+    return c.html(html);
+  });
+
+  app.get('/studio/lessons/:id/edit', async (c) => {
+    const html = await serveHtmlFile('studio-lesson-editor.html');
+    c.header('Cache-Control', isProd ? 'public, max-age=60, stale-while-revalidate=300' : 'no-cache');
     return c.html(html);
   });
 
@@ -147,13 +181,28 @@ export function createApp() {
       );
     }
     try {
-      const content = await readFile(targetPath, 'utf-8');
+      let content = vendorCache.get(file);
+      if (!content) {
+        content = await readFile(targetPath, 'utf-8');
+        vendorCache.set(file, content);
+      }
       return c.body(content, 200, {
         'Content-Type': 'application/javascript; charset=utf-8',
-        'Cache-Control': 'public, max-age=86400',
+        'Cache-Control': 'public, max-age=604800, immutable',
       });
     } catch {
       return c.json({ error: `Failed to read vendor bundle ${file}.` }, 500);
+    }
+  });
+
+  // Cache headers for static assets in ./public
+  app.use('/*', async (c, next) => {
+    await next();
+    const p = c.req.path;
+    if (p.endsWith('.js') || p.endsWith('.css') || p.endsWith('.svg') || p.endsWith('.png') || p.endsWith('.ico')) {
+      if (!c.res.headers.has('Cache-Control')) {
+        c.header('Cache-Control', isProd ? 'public, max-age=3600, stale-while-revalidate=86400' : 'no-cache');
+      }
     }
   });
 
@@ -171,7 +220,8 @@ export function createApp() {
 
   app.onError((err, c) => {
     console.error('[CodeArena Error]', err);
-    return c.json({ error: err.message || 'Internal server error' }, 500);
+    const safeMsg = isProd ? 'Internal server error' : (err.message || 'Internal server error');
+    return c.json({ error: safeMsg }, 500);
   });
 
   return app;

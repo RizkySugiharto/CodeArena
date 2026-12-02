@@ -86,21 +86,30 @@ bootstrapRoutes.get('/', async (c) => {
         },
       };
 
-  const [allCases, allLessons, allModules, traceRows] = await Promise.all([
+  const [allCases, allLessons, allModules, traceRows, userDrafts, userProgress] = await Promise.all([
     db.select().from(schema.cases).orderBy(desc(schema.cases.createdAt)),
     db.select().from(schema.lessons).orderBy(asc(schema.lessons.createdAt)),
     db.select().from(schema.lessonModules).orderBy(asc(schema.lessonModules.orderIndex)),
     db.select().from(schema.sharedTraces).orderBy(desc(schema.sharedTraces.createdAt)).limit(25),
+    authUser
+      ? db.select().from(schema.caseDrafts).where(eq(schema.caseDrafts.userId, authUser.id))
+      : Promise.resolve([]),
+    authUser
+      ? db.select().from(schema.lessonProgress).where(eq(schema.lessonProgress.userId, authUser.id))
+      : Promise.resolve([]),
   ]);
 
-  const userDrafts = authUser
-    ? await db.select().from(schema.caseDrafts).where(eq(schema.caseDrafts.userId, authUser.id))
-    : [];
   const draftsByCase = new Map<string, Array<typeof schema.caseDrafts.$inferSelect>>();
   for (const d of userDrafts) {
     const arr = draftsByCase.get(d.caseId) || [];
     arr.push(d);
     draftsByCase.set(d.caseId, arr);
+  }
+  const modulesByLesson = new Map<string, Array<typeof schema.lessonModules.$inferSelect>>();
+  for (const m of allModules) {
+    const arr = modulesByLesson.get(m.lessonId) || [];
+    arr.push(m);
+    modulesByLesson.set(m.lessonId, arr);
   }
 
   const visibleCases = allCases
@@ -158,12 +167,10 @@ bootstrapRoutes.get('/', async (c) => {
         inputExample: item.inputExample,
         expectedExample: item.expectedExample,
         tests: item.tests,
+        randomTestConfig: item.randomTestConfig ?? null,
       };
     });
 
-  const userProgress = authUser
-    ? await db.select().from(schema.lessonProgress).where(eq(schema.lessonProgress.userId, authUser.id))
-    : [];
   const progressMap = new Map(userProgress.map((p) => [p.moduleId, p]));
 
   const lessonsPayload = allLessons.map((l) => {
@@ -171,8 +178,7 @@ bootstrapRoutes.get('/', async (c) => {
       Array.isArray(l.availableLanguages) && l.availableLanguages.length > 0
         ? l.availableLanguages
         : ['javascript'];
-    const mods = allModules
-      .filter((m) => m.lessonId === l.id)
+    const mods = (modulesByLesson.get(l.id) || [])
       .map((m) => {
         const prog = progressMap.get(m.id);
         const mLangs =

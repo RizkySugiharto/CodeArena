@@ -6,6 +6,14 @@ import { nanoid } from 'nanoid';
 import { getDb, schema } from '../db/index.js';
 import type { SupportedLanguage } from '../db/schema.js';
 import { requireAuth, type AppVariables } from '../middleware/auth.js';
+import {
+  DEFAULT_SUITE_TIME_LIMITS,
+  normalizeSuiteLimits,
+  validateAndCompileCaseTests,
+  validateTestGenerator,
+} from '../lib/testkit.js';
+import { jsonWithEtag, parsePagination } from '../lib/http.js';
+import { queryLeanCases } from '../lib/queries.js';
 
 export const casesRoutes = new Hono<{ Variables: AppVariables }>();
 
@@ -101,8 +109,53 @@ function toCaseDto(
     inputExample: item.inputExample,
     expectedExample: item.expectedExample,
     tests: item.tests,
+    testGeneratorCode: item.testGeneratorCode ?? '',
+    suiteTimeLimits: normalizeSuiteLimits(item.suiteTimeLimits),
+    randomTestConfig: item.randomTestConfig ?? null,
   };
 }
+
+const randomFieldSchemaBase = z.object({
+  name: z.string().trim().min(1).max(60),
+  type: z.enum(['int', 'float', 'string', 'boolean', 'int_array', 'string_array', 'object']),
+  min: z.number().optional(),
+  max: z.number().optional(),
+  minLength: z.number().int().min(0).max(500).optional(),
+  maxLength: z.number().int().min(0).max(500).optional(),
+  charset: z.string().max(120).optional(),
+  unique: z.boolean().optional(),
+  sorted: z.boolean().optional(),
+});
+
+type RandomFieldZod = z.infer<typeof randomFieldSchemaBase> & {
+  fields?: RandomFieldZod[];
+};
+
+const randomFieldSchema: z.ZodType<RandomFieldZod> = randomFieldSchemaBase.extend({
+  fields: z.lazy(() => z.array(randomFieldSchema)).optional(),
+});
+
+export const randomTestConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  count: z.number().int().min(1).max(50).default(5),
+  timeLimitMs: z.number().min(10).max(2000).default(50),
+  seed: z.string().max(64).optional(),
+  args: z.array(randomFieldSchema).max(12).default([]),
+});
+
+const suiteTimeLimitsSchema = z.object({
+  basic: z.number().min(5).max(5000).default(DEFAULT_SUITE_TIME_LIMITS.basic),
+  complex: z.number().min(5).max(5000).default(DEFAULT_SUITE_TIME_LIMITS.complex),
+  random: z.number().min(5).max(5000).default(DEFAULT_SUITE_TIME_LIMITS.random),
+});
+
+const validateTestsSchema = z.object({
+  testGeneratorCode: z.string().min(1).max(40000),
+  fnSignature: z.string().max(250).optional(),
+  suiteTimeLimits: suiteTimeLimitsSchema.optional(),
+  solutionCode: z.string().max(30000).optional(),
+  seed: z.string().max(64).optional(),
+});
 
 const testSchema = z.object({
   id: z.string().min(1),
@@ -111,6 +164,10 @@ const testSchema = z.object({
   args: z.array(z.unknown()).optional(),
   expected: z.unknown().optional(),
   paramNames: z.array(z.string()).optional(),
+  paramTypes: z.array(z.string()).optional(),
+  expectedType: z.string().optional(),
+  computeExpected: z.boolean().optional(),
+  tags: z.array(z.string()).optional(),
   inputValues: z.array(z.number()).optional(),
   treeSpec: z.unknown().optional(),
   treeDepth: z.number().int().optional(),
@@ -143,7 +200,10 @@ const upsertCaseSchema = z.object({
   fnSignatureByLang: z.record(z.string(), z.string()).optional(),
   inputExample: z.string().max(1000).default(''),
   expectedExample: z.string().max(1000).default(''),
-  tests: z.array(testSchema).min(1),
+  tests: z.array(testSchema).optional().default([]),
+  testGeneratorCode: z.string().min(1).max(40000),
+  suiteTimeLimits: suiteTimeLimitsSchema.default(DEFAULT_SUITE_TIME_LIMITS),
+  randomTestConfig: randomTestConfigSchema.nullable().optional(),
 });
 
 const draftSchema = z.object({
@@ -209,30 +269,27 @@ async function computeNextStreak(userId: string) {
 }
 
 casesRoutes.get('/', async (c) => {
-  const db = getDb();
   const user = c.get('user');
-  const rows = await db.select().from(schema.cases).orderBy(desc(schema.cases.createdAt));
+  const { limit, offset } = parsePagination(c, 20, 100);
+  const page = await queryLeanCases({
+    user,
+    limit,
+    offset,
+    search: c.req.query('search'),
+    difficulty: c.req.query('difficulty'),
+    status: c.req.query('status'),
+    visibility: c.req.query('visibility'),
+    mine: c.req.query('mine') === '1' || c.req.query('mine') === 'true',
+    sort: c.req.query('sort'),
+  });
 
-  const userDrafts = user
-    ? await db.select().from(schema.caseDrafts).where(eq(schema.caseDrafts.userId, user.id))
-    : [];
-
-  const draftsByCase = new Map<string, Array<typeof schema.caseDrafts.$inferSelect>>();
-  for (const d of userDrafts) {
-    const list = draftsByCase.get(d.caseId) || [];
-    list.push(d);
-    draftsByCase.set(d.caseId, list);
+  const payload = { cases: page.items, ...page };
+  if (!user) {
+    return jsonWithEtag(c, payload, {
+      cacheControl: 'public, max-age=30, stale-while-revalidate=60',
+    });
   }
-
-  const filtered = rows
-    .filter(
-      (r) =>
-        r.visibility === 'PUBLIC' ||
-        (user && (r.creatorId === user.id || r.creatorHandle === user.handle))
-    )
-    .map((r) => toCaseDto(r, draftsByCase.get(r.id) || []));
-
-  return c.json({ cases: filtered });
+  return c.json(payload);
 });
 
 casesRoutes.get('/invites/mine', requireAuth, async (c) => {
@@ -254,6 +311,40 @@ casesRoutes.get('/invites/mine', requireAuth, async (c) => {
       role: inv.role,
     })),
   });
+});
+
+casesRoutes.post('/validate-tests', zValidator('json', validateTestsSchema), async (c) => {
+  const body = c.req.valid('json');
+  const limits = normalizeSuiteLimits(body.suiteTimeLimits);
+
+  if (body.solutionCode && body.solutionCode.trim()) {
+    const out = validateAndCompileCaseTests({
+      testGeneratorCode: body.testGeneratorCode,
+      solutionCode: body.solutionCode,
+      fnSignature: body.fnSignature,
+      suiteTimeLimits: limits,
+      seed: body.seed || 'codearena-preview-seed',
+    });
+    return c.json(out, 200);
+  }
+
+  const validation = validateTestGenerator(body.testGeneratorCode, {
+    fnSignature: body.fnSignature,
+    suiteTimeLimits: limits,
+    seed: body.seed || 'codearena-preview-seed',
+  });
+  return c.json(
+    {
+      ok: validation.ok,
+      validation,
+      dryRun: null,
+      compiledTests: validation.generatedTests,
+      error: validation.ok
+        ? null
+        : validation.diagnostics.find((d) => d.severity === 'error')?.message || 'Validation failed.',
+    },
+    200
+  );
 });
 
 casesRoutes.get('/:idOrSlug', async (c) => {
@@ -470,6 +561,59 @@ casesRoutes.post('/', requireAuth, zValidator('json', upsertCaseSchema), async (
     ...(body.fnSignatureByLang || {}),
   };
 
+  const suiteTimeLimits = normalizeSuiteLimits(body.suiteTimeLimits);
+  const jsOrTsRefSolution =
+    solutionCodeByLang.javascript ||
+    solutionCodeByLang.typescript ||
+    (defaultLang === 'javascript' || defaultLang === 'typescript' ? body.solutionCode : '');
+  const refFnSig =
+    fnSignatureByLang.typescript || fnSignatureByLang.javascript || body.fnSignature;
+
+  let compiledTests = body.tests || [];
+  if (jsOrTsRefSolution) {
+    const check = validateAndCompileCaseTests({
+      testGeneratorCode: body.testGeneratorCode,
+      solutionCode: jsOrTsRefSolution,
+      fnSignature: refFnSig,
+      suiteTimeLimits,
+      seed: `case-${slug}`,
+    });
+    if (!check.ok) {
+      return c.json(
+        {
+          error: check.error || 'Test suite generator validation or reference solution dry-run failed.',
+          validation: check.validation,
+          dryRun: check.dryRun,
+        },
+        422
+      );
+    }
+    compiledTests = check.compiledTests;
+  } else {
+    const check = validateTestGenerator(body.testGeneratorCode, {
+      fnSignature: refFnSig,
+      suiteTimeLimits,
+      seed: `case-${slug}`,
+    });
+    if (!check.ok) {
+      const firstErr = check.diagnostics.find((d) => d.severity === 'error');
+      return c.json(
+        {
+          error: firstErr
+            ? `[${firstErr.code}] Line ${firstErr.line}: ${firstErr.message}`
+            : 'Test suite generator validation failed.',
+          validation: check,
+        },
+        422
+      );
+    }
+    compiledTests = check.generatedTests;
+  }
+
+  const firstBasic = compiledTests.find((t) => t.suite === 'Basic') || compiledTests[0];
+  const inputExample = body.inputExample.trim() || firstBasic?.inputDisplay || '';
+  const expectedExample = body.expectedExample.trim() || firstBasic?.expectedDisplay || '';
+
   const [created] = await db
     .insert(schema.cases)
     .values({
@@ -493,9 +637,12 @@ casesRoutes.post('/', requireAuth, zValidator('json', upsertCaseSchema), async (
       starterCodeByLang,
       solutionCodeByLang,
       fnSignatureByLang,
-      inputExample: body.inputExample,
-      expectedExample: body.expectedExample,
-      tests: body.tests,
+      inputExample,
+      expectedExample,
+      tests: compiledTests,
+      testGeneratorCode: body.testGeneratorCode,
+      suiteTimeLimits,
+      randomTestConfig: body.randomTestConfig ?? null,
     })
     .returning();
 
@@ -532,6 +679,76 @@ casesRoutes.patch('/:id', requireAuth, zValidator('json', upsertCaseSchema.parti
   const nextStarterByLang = body.starterCodeByLang ?? existing.starterCodeByLang;
   const nextSolutionByLang = body.solutionCodeByLang ?? existing.solutionCodeByLang;
   const nextSigByLang = body.fnSignatureByLang ?? existing.fnSignatureByLang;
+  const nextGenCode = body.testGeneratorCode ?? existing.testGeneratorCode;
+  const nextLimits = normalizeSuiteLimits(body.suiteTimeLimits ?? existing.suiteTimeLimits);
+
+  let nextTests = body.tests ?? existing.tests;
+  const shouldRevalidate =
+    body.testGeneratorCode !== undefined ||
+    body.suiteTimeLimits !== undefined ||
+    body.solutionCode !== undefined ||
+    body.solutionCodeByLang !== undefined ||
+    body.fnSignature !== undefined;
+
+  if (shouldRevalidate) {
+    if (!nextGenCode || !nextGenCode.trim()) {
+      return c.json(
+        { error: 'testGeneratorCode is required and must define Basic, Complex, and Random suites.' },
+        422
+      );
+    }
+    const jsOrTsRefSolution =
+      nextSolutionByLang.javascript ||
+      nextSolutionByLang.typescript ||
+      (defaultLang === 'javascript' || defaultLang === 'typescript'
+        ? body.solutionCode ?? existing.solutionCode
+        : '');
+    const refFnSig =
+      nextSigByLang.typescript ||
+      nextSigByLang.javascript ||
+      body.fnSignature ||
+      existing.fnSignature;
+
+    if (jsOrTsRefSolution) {
+      const check = validateAndCompileCaseTests({
+        testGeneratorCode: nextGenCode,
+        solutionCode: jsOrTsRefSolution,
+        fnSignature: refFnSig,
+        suiteTimeLimits: nextLimits,
+        seed: `case-${body.slug ?? existing.slug}`,
+      });
+      if (!check.ok) {
+        return c.json(
+          {
+            error: check.error || 'Test suite generator validation or reference solution dry-run failed.',
+            validation: check.validation,
+            dryRun: check.dryRun,
+          },
+          422
+        );
+      }
+      nextTests = check.compiledTests;
+    } else {
+      const check = validateTestGenerator(nextGenCode, {
+        fnSignature: refFnSig,
+        suiteTimeLimits: nextLimits,
+        seed: `case-${body.slug ?? existing.slug}`,
+      });
+      if (!check.ok) {
+        const firstErr = check.diagnostics.find((d) => d.severity === 'error');
+        return c.json(
+          {
+            error: firstErr
+              ? `[${firstErr.code}] Line ${firstErr.line}: ${firstErr.message}`
+              : 'Test suite generator validation failed.',
+            validation: check,
+          },
+          422
+        );
+      }
+      nextTests = check.generatedTests;
+    }
+  }
 
   const [updated] = await db
     .update(schema.cases)
@@ -547,6 +764,7 @@ casesRoutes.patch('/:id', requireAuth, zValidator('json', upsertCaseSchema.parti
       ...(body.crimeScene !== undefined ? { crimeScene: body.crimeScene } : {}),
       ...(body.visibility !== undefined ? { visibility: body.visibility } : {}),
       ...(body.inviteCode !== undefined ? { inviteCode: body.inviteCode } : {}),
+      ...(body.randomTestConfig !== undefined ? { randomTestConfig: body.randomTestConfig } : {}),
       starterCode: body.starterCode ?? nextStarterByLang[defaultLang] ?? existing.starterCode,
       solutionCode: body.solutionCode ?? nextSolutionByLang[defaultLang] ?? existing.solutionCode,
       fnSignature: body.fnSignature ?? nextSigByLang[defaultLang] ?? existing.fnSignature,
@@ -555,7 +773,9 @@ casesRoutes.patch('/:id', requireAuth, zValidator('json', upsertCaseSchema.parti
       fnSignatureByLang: nextSigByLang,
       ...(body.inputExample !== undefined ? { inputExample: body.inputExample } : {}),
       ...(body.expectedExample !== undefined ? { expectedExample: body.expectedExample } : {}),
-      ...(body.tests !== undefined ? { tests: body.tests } : {}),
+      tests: nextTests,
+      testGeneratorCode: nextGenCode,
+      suiteTimeLimits: nextLimits,
       updatedAt: new Date(),
     })
     .where(eq(schema.cases.id, id))

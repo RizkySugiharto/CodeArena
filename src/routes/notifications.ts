@@ -1,20 +1,31 @@
 import { Hono } from 'hono';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import { getDb, schema } from '../db/index.js';
 import { requireAuth, type AppVariables } from '../middleware/auth.js';
+import { paginatedEnvelope, parsePagination } from '../lib/http.js';
 
 export const notificationsRoutes = new Hono<{ Variables: AppVariables }>();
 
 notificationsRoutes.get('/', requireAuth, async (c) => {
   const user = c.get('user')!;
   const db = getDb();
-  const rows = await db
-    .select()
-    .from(schema.notifications)
-    .where(eq(schema.notifications.userId, user.id))
-    .orderBy(desc(schema.notifications.createdAt))
-    .limit(25);
-  return c.json({ notifications: rows });
+  const { limit, offset } = parsePagination(c, 20, 50);
+  const [countRows, rows] = await Promise.all([
+    db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(schema.notifications)
+      .where(eq(schema.notifications.userId, user.id)),
+    db
+      .select()
+      .from(schema.notifications)
+      .where(eq(schema.notifications.userId, user.id))
+      .orderBy(desc(schema.notifications.createdAt))
+      .limit(limit)
+      .offset(offset),
+  ]);
+  const total = countRows[0]?.count ?? 0;
+  const page = paginatedEnvelope(rows, total, limit, offset);
+  return c.json({ notifications: page.items, ...page });
 });
 
 notificationsRoutes.patch('/:id/read', requireAuth, async (c) => {

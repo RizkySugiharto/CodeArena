@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Case Editor — CodeArena Creator Studio</title>
+  <link rel="icon" href="/favicon.ico" sizes="any" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script src="/assets/tailwind-config.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=block" rel="stylesheet" />
+  <link rel="stylesheet" href="/assets/styles.css" />
+</head>
+<body data-page="studio-case-editor" class="bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface font-body">
+  <canvas id="hacker-binary-bg" aria-hidden="true" class="fixed inset-0 w-full h-full pointer-events-none z-0 opacity-65"></canvas>
+  <div aria-hidden="true" class="fixed inset-0 pointer-events-none z-0 hacker-grid-overlay"></div>
+
+  <div id="app-root" class="min-h-screen relative flex flex-col z-10"></div>
+  <div id="drawer-root" class="relative z-40"></div>
+  <div id="modal-root" class="relative z-50"></div>
+  <div id="ac-overlay-root" class="fixed inset-0 z-[60] pointer-events-none"></div>
+  <div id="ca-toast" style="display:none;" class="fixed bottom-16 right-6 z-50 px-4 py-2 rounded bg-dark-surface-container border border-indigo-signal text-dark-on-surface font-mono text-mono-sm shadow-lg"></div>
+
+  <script src="/skeleton.js"></script>
+  <script src="/assets/api.js"></script>
+  <script src="/testkit.js"></script>
+  <script src="/random-tests.js"></script>
+  <script src="/intellisense.js"></script>
+  <script src="/app.js"></script>
+  <script src="/api-bridge.js"></script>
+</body>
+</html>

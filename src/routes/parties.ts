@@ -9,6 +9,8 @@ import { getDb, schema } from '../db/index.js';
 import type { SupportedLanguage } from '../db/schema.js';
 import { requireAuth, type AppVariables } from '../middleware/auth.js';
 import { partyBus } from '../realtime/partyBus.js';
+import { parsePagination } from '../lib/http.js';
+import { queryUserPartyHistory } from '../lib/queries.js';
 
 export const partiesRoutes = new Hono<{ Variables: AppVariables }>();
 
@@ -54,6 +56,32 @@ const finishPartySchema = z.object({
   xpEarned: z.number().int().min(0),
 });
 
+
+export function canAccessPartyLobby(
+  status: string,
+  isMember: boolean
+):
+  | { ok: true; action: 'LOBBY' | 'REDIRECT_ARENA' | 'REDIRECT_RESULTS' }
+  | { ok: false; reason: string } {
+  if (status === 'WAITING') {
+    return { ok: true, action: 'LOBBY' };
+  }
+  if (status === 'IN_PROGRESS') {
+    if (isMember) return { ok: true, action: 'REDIRECT_ARENA' };
+    return {
+      ok: false,
+      reason: 'This party match has already started. New players cannot enter the waiting room.',
+    };
+  }
+  if (status === 'FINISHED') {
+    if (isMember) return { ok: true, action: 'REDIRECT_RESULTS' };
+    return {
+      ok: false,
+      reason: 'This party match has already ended.',
+    };
+  }
+  return { ok: false, reason: 'This party room is no longer accepting players.' };
+}
 
 export function canStartPartyMatch(
   alphaMembers: Array<{ ready: boolean }>,
@@ -147,7 +175,14 @@ async function resolveValidLanguageForCase(
   return avail[0];
 }
 
-async function loadPartySnapshot(code: string, currentUserId?: string, currentHandle?: string) {
+export async function loadPartySnapshot(
+  code: string,
+  currentUserId?: string,
+  currentHandle?: string,
+  opts: { includeMessages?: boolean; includeHistory?: boolean } = {}
+) {
+  const includeMessages = opts.includeMessages !== false;
+  const includeHistory = opts.includeHistory === true;
   const db = getDb();
   const [party] = await db
     .select()
@@ -162,19 +197,21 @@ async function loadPartySnapshot(code: string, currentUserId?: string, currentHa
       .from(schema.partyMembers)
       .where(eq(schema.partyMembers.partyCode, code))
       .orderBy(asc(schema.partyMembers.joinedAt)),
-    db
-      .select()
-      .from(schema.partyMessages)
-      .where(eq(schema.partyMessages.partyCode, code))
-      .orderBy(asc(schema.partyMessages.createdAt))
-      .limit(100),
-    currentUserId
+    includeMessages
+      ? db
+          .select()
+          .from(schema.partyMessages)
+          .where(eq(schema.partyMessages.partyCode, code))
+          .orderBy(asc(schema.partyMessages.createdAt))
+          .limit(60)
+      : Promise.resolve([]),
+    includeHistory && currentUserId
       ? db
           .select()
           .from(schema.partyHistory)
           .where(eq(schema.partyHistory.userId, currentUserId))
           .orderBy(desc(schema.partyHistory.createdAt))
-          .limit(15)
+          .limit(10)
       : Promise.resolve([]),
   ]);
 
@@ -238,18 +275,26 @@ partiesRoutes.get('/', requireAuth, async (c) => {
   const user = c.get('user')!;
   const db = getDb();
 
-  // Prefer the user's currently active party membership, otherwise the latest waiting party
-  const [myMembership] = await db
-    .select()
+  // Prefer the user's currently active party membership (WAITING or IN_PROGRESS)
+  const myMemberships = await db
+    .select({
+      partyCode: schema.partyMembers.partyCode,
+      status: schema.parties.status,
+    })
     .from(schema.partyMembers)
+    .innerJoin(schema.parties, eq(schema.partyMembers.partyCode, schema.parties.code))
     .where(eq(schema.partyMembers.userId, user.id))
     .orderBy(desc(schema.partyMembers.joinedAt))
-    .limit(1);
+    .limit(5);
 
-  let targetCode = myMembership?.partyCode;
+  const activeMembership = myMemberships.find(
+    (m) => m.status === 'WAITING' || m.status === 'IN_PROGRESS'
+  );
+
+  let targetCode = activeMembership?.partyCode;
   if (!targetCode) {
     const [latest] = await db
-      .select()
+      .select({ code: schema.parties.code })
       .from(schema.parties)
       .where(eq(schema.parties.status, 'WAITING'))
       .orderBy(desc(schema.parties.updatedAt))
@@ -258,8 +303,18 @@ partiesRoutes.get('/', requireAuth, async (c) => {
   }
 
   if (!targetCode) return c.json({ party: null });
-  const snapshot = await loadPartySnapshot(targetCode, user.id, user.handle);
+  const snapshot = await loadPartySnapshot(targetCode, user.id, user.handle, {
+    includeMessages: false,
+    includeHistory: true,
+  });
   return c.json({ party: snapshot });
+});
+
+partiesRoutes.get('/history', requireAuth, async (c) => {
+  const user = c.get('user')!;
+  const { limit, offset } = parsePagination(c, 20, 100);
+  const page = await queryUserPartyHistory({ userId: user.id, limit, offset });
+  return c.json({ history: page.items, ...page });
 });
 
 partiesRoutes.get('/:code', requireAuth, async (c) => {
@@ -267,7 +322,22 @@ partiesRoutes.get('/:code', requireAuth, async (c) => {
   const code = c.req.param('code').toUpperCase();
   const snapshot = await loadPartySnapshot(code, user.id, user.handle);
   if (!snapshot) return c.json({ error: `Party room ${code} not found` }, 404);
-  return c.json({ party: snapshot });
+
+  const isMember =
+    snapshot.alpha.some((m) => m.isYou) || snapshot.bravo.some((m) => m.isYou);
+  const access = canAccessPartyLobby(snapshot.status, isMember);
+  if (!access.ok) {
+    return c.json(
+      {
+        error: access.reason,
+        locked: true,
+        status: snapshot.status,
+      },
+      409
+    );
+  }
+
+  return c.json({ party: snapshot, lobbyAction: access.action });
 });
 
 partiesRoutes.post('/', requireAuth, zValidator('json', createPartySchema), async (c) => {
@@ -338,7 +408,35 @@ partiesRoutes.post(
     if (!party) return c.json({ error: `Party room ${code} not found` }, 404);
 
     if (party.status !== 'WAITING') {
-      return c.json({ error: `Party room ${code} is already ${party.status.toLowerCase()}.` }, 409);
+      const [existingMember] = await db
+        .select({ id: schema.partyMembers.id })
+        .from(schema.partyMembers)
+        .where(and(eq(schema.partyMembers.partyCode, code), eq(schema.partyMembers.userId, user.id)))
+        .limit(1);
+
+      if (existingMember && party.status === 'IN_PROGRESS') {
+        const snapshot = await loadPartySnapshot(code, user.id, user.handle);
+        return c.json(
+          {
+            error: `Party room ${code} has already started. Returning you to the live match.`,
+            redirectTo: 'arena',
+            party: snapshot,
+          },
+          409
+        );
+      }
+
+      return c.json(
+        {
+          error:
+            party.status === 'IN_PROGRESS'
+              ? `Party room ${code} has already started. New players cannot join the waiting room.`
+              : `Party room ${code} has already finished.`,
+          locked: true,
+          status: party.status,
+        },
+        409
+      );
     }
 
     const members = await db
@@ -388,12 +486,18 @@ partiesRoutes.post(
     }
 
     const snapshot = await loadPartySnapshot(code, user.id, user.handle);
-    partyBus.publish({
-      type: 'PLAYER_JOINED',
-      code,
-      timestamp: new Date().toISOString(),
-      data: snapshot,
-    });
+    const joinedMember =
+      snapshot?.alpha.find((m) => m.isYou) || snapshot?.bravo.find((m) => m.isYou) || null;
+    if (joinedMember) {
+      const { isYou: _ignore, ...memberDelta } = joinedMember;
+      partyBus.publish({
+        type: 'PLAYER_JOINED',
+        code,
+        timestamp: new Date().toISOString(),
+        excludeUserId: user.id,
+        data: { member: memberDelta, hostId: snapshot?.hostId ?? null },
+      });
+    }
 
     return c.json({ party: snapshot });
   }
@@ -404,9 +508,10 @@ partiesRoutes.post('/:code/leave', requireAuth, async (c) => {
   const code = c.req.param('code').toUpperCase();
   const db = getDb();
 
-  await db
+  const [leaving] = await db
     .delete(schema.partyMembers)
-    .where(and(eq(schema.partyMembers.partyCode, code), eq(schema.partyMembers.userId, user.id)));
+    .where(and(eq(schema.partyMembers.partyCode, code), eq(schema.partyMembers.userId, user.id)))
+    .returning({ id: schema.partyMembers.id, handle: schema.partyMembers.handle });
 
   // If host left, promote next remaining member
   const remaining = await db
@@ -415,8 +520,12 @@ partiesRoutes.post('/:code/leave', requireAuth, async (c) => {
     .where(eq(schema.partyMembers.partyCode, code))
     .orderBy(asc(schema.partyMembers.joinedAt));
 
+  let newHostId: string | null = null;
+  let newHostMemberId: string | null = null;
   if (remaining.length > 0 && !remaining.some((m) => m.role === 'Host')) {
     const nextHost = remaining[0];
+    newHostId = nextHost.userId;
+    newHostMemberId = nextHost.id;
     await db
       .update(schema.partyMembers)
       .set({ role: 'Host' })
@@ -427,12 +536,17 @@ partiesRoutes.post('/:code/leave', requireAuth, async (c) => {
       .where(eq(schema.parties.code, code));
   }
 
-  const snapshot = await loadPartySnapshot(code, user.id, user.handle);
   partyBus.publish({
     type: 'PLAYER_LEFT',
     code,
     timestamp: new Date().toISOString(),
-    data: snapshot,
+    excludeUserId: user.id,
+    data: {
+      id: leaving?.id ?? null,
+      handle: leaving?.handle ?? user.handle,
+      newHostId,
+      newHostMemberId,
+    },
   });
 
   return c.json({ ok: true });
@@ -459,28 +573,39 @@ partiesRoutes.patch('/:code', requireAuth, zValidator('json', updatePartySchema)
     nextCaseId,
     body.language ?? (party.language as SupportedLanguage)
   );
+  const nextMode = body.mode ?? party.mode;
+  const nextTimer = body.timerMinutes ?? party.timerMinutes;
+  const nextStatus = body.status ?? party.status;
 
   await db
     .update(schema.parties)
     .set({
-      ...(body.mode !== undefined ? { mode: body.mode } : {}),
-      ...(body.timerMinutes !== undefined ? { timerMinutes: body.timerMinutes } : {}),
-      ...(body.caseId !== undefined ? { caseId: body.caseId } : {}),
+      mode: nextMode,
+      timerMinutes: nextTimer,
+      caseId: nextCaseId,
       language: nextLanguage,
-      ...(body.status !== undefined ? { status: body.status } : {}),
+      status: nextStatus,
       updatedAt: new Date(),
     })
     .where(eq(schema.parties.code, code));
 
-  const snapshot = await loadPartySnapshot(code, user.id, user.handle);
+  const delta = {
+    mode: nextMode,
+    timerMinutes: nextTimer,
+    caseId: nextCaseId,
+    language: nextLanguage,
+    status: nextStatus,
+  };
+
   partyBus.publish({
     type: 'SETTINGS_UPDATED',
     code,
     timestamp: new Date().toISOString(),
-    data: snapshot,
+    excludeUserId: user.id,
+    data: delta,
   });
 
-  return c.json({ party: snapshot });
+  return c.json({ ok: true, settings: delta });
 });
 
 partiesRoutes.post('/:code/team', requireAuth, zValidator('json', teamSwitchSchema), async (c) => {
@@ -512,6 +637,8 @@ partiesRoutes.post('/:code/team', requireAuth, zValidator('json', teamSwitchSche
     return c.json({ error: `Team ${team === 'ALPHA' ? 'Alpha' : 'Bravo'} is already full.` }, 409);
   }
 
+  let memberId = existing?.id ?? `pm_${nanoid(10)}`;
+  let createdMember: Record<string, unknown> | null = null;
   if (existing) {
     await db
       .update(schema.partyMembers)
@@ -519,32 +646,48 @@ partiesRoutes.post('/:code/team', requireAuth, zValidator('json', teamSwitchSche
       .where(eq(schema.partyMembers.id, existing.id));
   } else {
     const [stats] = await db
-      .select()
+      .select({ rating: schema.userStats.rating })
       .from(schema.userStats)
       .where(eq(schema.userStats.userId, user.id))
       .limit(1);
+    const role = members.length === 0 ? 'Host' : 'Member';
+    const elo = stats?.rating ?? 1400;
     await db.insert(schema.partyMembers).values({
-      id: `pm_${nanoid(10)}`,
+      id: memberId,
       partyCode: code,
       userId: user.id,
       handle: user.handle,
       team,
-      role: members.length === 0 ? 'Host' : 'Member',
-      elo: stats?.rating ?? 1400,
+      role,
+      elo,
       ready: false,
       status: 'WAITING',
     });
+    createdMember = {
+      id: memberId,
+      handle: user.handle,
+      team,
+      role,
+      elo,
+      ready: false,
+      status: 'WAITING',
+      score: 0,
+      passedTests: 0,
+      totalTests: 0,
+      eloDelta: 0,
+    };
   }
 
-  const snapshot = await loadPartySnapshot(code, user.id, user.handle);
+  const delta = { id: memberId, team, ...(createdMember ? { member: createdMember } : {}) };
   partyBus.publish({
     type: 'TEAM_UPDATED',
     code,
     timestamp: new Date().toISOString(),
-    data: snapshot,
+    excludeUserId: user.id,
+    data: delta,
   });
 
-  return c.json({ party: snapshot });
+  return c.json({ ok: true, ...delta });
 });
 
 partiesRoutes.post('/:code/ready', requireAuth, async (c) => {
@@ -552,8 +695,18 @@ partiesRoutes.post('/:code/ready', requireAuth, async (c) => {
   const code = c.req.param('code').toUpperCase();
   const db = getDb();
 
+  const [party] = await db
+    .select({ status: schema.parties.status })
+    .from(schema.parties)
+    .where(eq(schema.parties.code, code))
+    .limit(1);
+  if (!party) return c.json({ error: 'Party not found' }, 404);
+  if (party.status !== 'WAITING') {
+    return c.json({ error: 'Cannot change ready status after the match has started.' }, 409);
+  }
+
   const [existing] = await db
-    .select()
+    .select({ id: schema.partyMembers.id, ready: schema.partyMembers.ready })
     .from(schema.partyMembers)
     .where(and(eq(schema.partyMembers.partyCode, code), eq(schema.partyMembers.userId, user.id)))
     .limit(1);
@@ -562,23 +715,25 @@ partiesRoutes.post('/:code/ready', requireAuth, async (c) => {
     return c.json({ error: 'Join the party before toggling ready status.' }, 403);
   }
 
+  const nextReady = !existing.ready;
   await db
     .update(schema.partyMembers)
-    .set({ ready: !existing.ready })
+    .set({ ready: nextReady })
     .where(eq(schema.partyMembers.id, existing.id));
 
-  const snapshot = await loadPartySnapshot(code, user.id, user.handle);
+  const delta = { id: existing.id, ready: nextReady };
   partyBus.publish({
     type: 'READY_UPDATED',
     code,
     timestamp: new Date().toISOString(),
-    data: snapshot,
+    excludeUserId: user.id,
+    data: delta,
   });
 
-  return c.json({ party: snapshot });
+  return c.json({ ok: true, ...delta });
 });
 
-// Start Match (Host-only, server-side timestamped countdown + SSE broadcast)
+// Start Match (Host-only, server-side timestamped countdown + SSE delta broadcast)
 partiesRoutes.post('/:code/start', requireAuth, async (c) => {
   const user = c.get('user')!;
   const code = c.req.param('code').toUpperCase();
@@ -598,7 +753,7 @@ partiesRoutes.post('/:code/start', requireAuth, async (c) => {
   }
 
   const members = await db
-    .select()
+    .select({ team: schema.partyMembers.team, ready: schema.partyMembers.ready })
     .from(schema.partyMembers)
     .where(eq(schema.partyMembers.partyCode, code));
 
@@ -627,15 +782,22 @@ partiesRoutes.post('/:code/start', requireAuth, async (c) => {
     .set({ status: 'IN_PROGRESS', score: 0, passedTests: 0, solveTimeSec: null })
     .where(eq(schema.partyMembers.partyCode, code));
 
-  const snapshot = await loadPartySnapshot(code, user.id, user.handle);
+  const delta = {
+    code,
+    status: 'IN_PROGRESS',
+    startedAt: now.toISOString(),
+    endsAt: endsAt.toISOString(),
+    caseId: party.caseId,
+    language: party.language,
+  };
   partyBus.publish({
     type: 'MATCH_STARTED',
     code,
     timestamp: now.toISOString(),
-    data: snapshot,
+    data: delta,
   });
 
-  return c.json({ party: snapshot });
+  return c.json({ ok: true, party: delta });
 });
 
 // Waiting Room Chat (Text & Emojis Only, Persisted in Supabase + Real-Time SSE Broadcast)
@@ -691,7 +853,11 @@ partiesRoutes.post(
       .where(and(eq(schema.partyMembers.partyCode, code), eq(schema.partyMembers.userId, user.id)))
       .limit(1);
 
-    const senderTeam = member?.team || 'ALPHA';
+    if (!member) {
+      return c.json({ error: 'Only party members can chat in this room.' }, 403);
+    }
+
+    const senderTeam = member.team || 'ALPHA';
     const [created] = await db
       .insert(schema.partyMessages)
       .values({
@@ -716,11 +882,21 @@ partiesRoutes.post(
       }),
     };
 
+    // Compact wire format for SSE chat delta (not echoed back to sender)
+    const compactChat = {
+      id: created.id,
+      h: created.senderHandle,
+      t: created.senderTeam,
+      c: created.content,
+      ts: created.createdAt.getTime(),
+    };
+
     partyBus.publish({
       type: 'CHAT_MESSAGE',
       code,
       timestamp: created.createdAt.toISOString(),
-      data: dto,
+      excludeUserId: user.id,
+      data: compactChat,
     });
 
     return c.json({ message: dto }, 201);
@@ -794,32 +970,71 @@ partiesRoutes.post('/:code/finish', requireAuth, zValidator('json', finishPartyS
     })
     .where(eq(schema.parties.code, code));
 
-  const snapshot = await loadPartySnapshot(code, user.id, user.handle);
+  const snapshot = await loadPartySnapshot(code, user.id, user.handle, {
+    includeMessages: false,
+    includeHistory: false,
+  });
   partyBus.publish({
     type: 'MATCH_FINISHED',
     code,
     timestamp: new Date().toISOString(),
-    data: snapshot,
+    data: { code, status: 'FINISHED', winnerTeam },
   });
 
   return c.json({ ok: true, party: snapshot });
 });
 
-// Real-time Server-Sent Events stream for Party Room synchronization (Lobby + Chat + Match Start)
+// Real-time Server-Sent Events stream for Party Room (Delta-Only Events + Comment Keepalive)
 partiesRoutes.get('/:code/stream', async (c) => {
   const code = c.req.param('code').toUpperCase();
   const user = c.get('user');
+  const skipInit = c.req.query('skipInit') === '1';
+
+  const db = getDb();
+  const [partyRow] = await db
+    .select({ code: schema.parties.code, status: schema.parties.status })
+    .from(schema.parties)
+    .where(eq(schema.parties.code, code))
+    .limit(1);
+  if (!partyRow) {
+    return c.json({ error: `Party room ${code} not found` }, 404);
+  }
+
+  let isMember = false;
+  if (user?.id) {
+    const [mem] = await db
+      .select({ id: schema.partyMembers.id })
+      .from(schema.partyMembers)
+      .where(and(eq(schema.partyMembers.partyCode, code), eq(schema.partyMembers.userId, user.id)))
+      .limit(1);
+    isMember = Boolean(mem);
+  }
+  const access = canAccessPartyLobby(partyRow.status, isMember);
+  if (!access.ok) {
+    return c.json({ error: access.reason, locked: true, status: partyRow.status }, 409);
+  }
+
+  const initial = skipInit
+    ? null
+    : await loadPartySnapshot(code, user?.id, user?.handle, {
+        includeMessages: true,
+        includeHistory: false,
+      });
 
   return streamSSE(c, async (stream) => {
-    const initial = await loadPartySnapshot(code, user?.id, user?.handle);
     if (initial) {
       await stream.writeSSE({
         event: 'ROOM_STATE_SYNC',
         data: JSON.stringify(initial),
       });
+    } else {
+      await stream.write(':connected\n\n');
     }
 
     const unsubscribe = partyBus.subscribe(code, async (event) => {
+      if (event.excludeUserId && user?.id && event.excludeUserId === user.id) {
+        return;
+      }
       try {
         await stream.writeSSE({
           event: event.type,
@@ -830,13 +1045,14 @@ partiesRoutes.get('/:code/stream', async (c) => {
       }
     });
 
+    // Minimal SSE comment keepalive (5 bytes vs JSON ping event)
     const heartbeat = setInterval(async () => {
       try {
-        await stream.writeSSE({ event: 'ping', data: String(Date.now()) });
+        await stream.write(':ka\n\n');
       } catch {
         clearInterval(heartbeat);
       }
-    }, 25000);
+    }, 30000);
 
     stream.onAbort(() => {
       clearInterval(heartbeat);

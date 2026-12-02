@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="ca-grad" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6366f1" />
+      <stop offset="55%" stop-color="#38bdf8" />
+      <stop offset="100%" stop-color="#22d3ee" />
+    </linearGradient>
+    <linearGradient id="ca-spark" x1="26" y1="22" x2="38" y2="42" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34d399" />
+      <stop offset="100%" stop-color="#22d3ee" />
+    </linearGradient>
+  </defs>
+  <!-- Hexagonal / Shield Obsidian Badge -->
+  <path d="M32 4L56 16.5V41.5L32 60L8 41.5V16.5L32 4Z" fill="#0f172a" stroke="url(#ca-grad)" stroke-width="3.5" stroke-linejoin="round" />
+  <!-- Subtle Inner Arena Ring -->
+  <path d="M32 10.5L50 20V38.5L32 53L14 38.5V20L32 10.5Z" stroke="#6366f1" stroke-opacity="0.28" stroke-width="1.5" stroke-linejoin="round" />
+  <!-- Interlocking < > Code Brackets -->
+  <path d="M25.5 23L16.5 32L25.5 41" stroke="url(#ca-grad)" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M38.5 23L47.5 32L38.5 41" stroke="url(#ca-grad)" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round" />
+  <!-- Central Spark / Pulse Node -->
+  <path d="M32 23.5L36.2 32L32 40.5L27.8 32L32 23.5Z" fill="url(#ca-spark)" />
+  <circle cx="32" cy="32" r="2.2" fill="#0f172a" />
+</svg>

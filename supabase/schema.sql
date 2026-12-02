@@ -103,12 +103,21 @@ CREATE TABLE IF NOT EXISTS "cases" (
   "input_example" TEXT NOT NULL DEFAULT '',
   "expected_example" TEXT NOT NULL DEFAULT '',
   "tests" JSONB NOT NULL DEFAULT '[]'::jsonb,
+  "test_generator_code" TEXT NOT NULL DEFAULT '',
+  "suite_time_limits" JSONB NOT NULL DEFAULT '{"basic":50,"complex":150,"random":100}'::jsonb,
+  "random_test_config" JSONB,
   "created_at" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   "updated_at" TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE INDEX IF NOT EXISTS "idx_cases_visibility" ON "cases"("visibility");
 CREATE INDEX IF NOT EXISTS "idx_cases_difficulty" ON "cases"("difficulty");
+CREATE INDEX IF NOT EXISTS "idx_cases_creator_created" ON "cases"("creator_id", "created_at");
+CREATE INDEX IF NOT EXISTS "idx_case_drafts_user_status" ON "case_drafts"("user_id", "status", "updated_at");
+CREATE INDEX IF NOT EXISTS "idx_submissions_user_status_created" ON "submissions"("user_id", "status", "created_at");
+CREATE INDEX IF NOT EXISTS "idx_lessons_creator_created" ON "lessons"("creator_id", "created_at");
+CREATE INDEX IF NOT EXISTS "idx_party_members_user_joined" ON "party_members"("user_id", "joined_at");
+CREATE INDEX IF NOT EXISTS "idx_notifications_user_unread" ON "notifications"("user_id", "unread", "created_at");
 
 CREATE TABLE IF NOT EXISTS "case_drafts" (
   "user_id" TEXT NOT NULL REFERENCES "user"("id") ON DELETE CASCADE,

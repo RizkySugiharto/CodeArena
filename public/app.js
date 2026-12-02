@@ -67,7 +67,7 @@
         let lastTime = 0;
         const interval = 55;
         function loop(ts) {
-          if (ts - lastTime >= interval) {
+          if (!document.hidden && ts - lastTime >= interval) {
             drawStep();
             lastTime = ts;
           }
@@ -135,18 +135,47 @@
       if (tip) tip.classList.add('hidden');
     }
 
-    function selectLessonModule(moduleId) {
-      if (!moduleId) return;
-      state.activeModuleId = moduleId;
-      state.lessonPatched = false;
-      state.lessonHasRun = false;
-      state.lessonTrace = [];
-      state.lessonRuntimeShapes = null;
-      state.lessonStep = 0;
-      renderApp();
-      if (typeof window.runLessonSimulation === 'function') {
-        window.runLessonSimulation({ silent: true, startAtFirstStep: true });
+    function confirmLessonUnsavedLeave(title, onConfirm) {
+      if (state.page === 'lesson-display' && state.lessonCodeDirty) {
+        state.lessonLeaveModal = {
+          title: title || 'Leave Lesson Editor?',
+          onConfirm: () => {
+            state.lessonCodeDirty = false;
+            state.lessonLeaveModal = null;
+            renderModal();
+            if (typeof onConfirm === 'function') onConfirm();
+          },
+        };
+        renderModal();
+        return false;
       }
+      if (typeof onConfirm === 'function') onConfirm();
+      return true;
+    }
+    window.confirmLessonUnsavedLeave = confirmLessonUnsavedLeave;
+
+    window.addEventListener('beforeunload', function (e) {
+      if (state.page === 'lesson-display' && state.lessonCodeDirty) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    });
+
+    function selectLessonModule(moduleId) {
+      if (!moduleId || moduleId === state.activeModuleId) return;
+      confirmLessonUnsavedLeave('Switch Lesson Module?', () => {
+        state.activeModuleId = moduleId;
+        state.lessonPatched = false;
+        state.lessonHasRun = false;
+        state.lessonCodeDirty = false;
+        state.lessonTrace = [];
+        state.lessonRuntimeShapes = null;
+        state.lessonStep = 0;
+        renderApp();
+        if (typeof window.runLessonSimulation === 'function') {
+          window.runLessonSimulation({ silent: true, startAtFirstStep: true });
+        }
+      });
     }
 
     function selectLessonLanguage(lang) {
@@ -154,22 +183,30 @@
       if (!mod) return;
       const avail = getLessonAvailableLanguages(mod);
       if (!avail.includes(lang)) return;
-      mod.activeLanguage = lang;
-      mod.starterCode = (mod.starterCodeByLang && mod.starterCodeByLang[lang]) || mod.starterCode;
-      mod.solutionCode = (mod.solutionCodeByLang && mod.solutionCodeByLang[lang]) || mod.solutionCode;
-      mod.fnSignature = (mod.fnSignatureByLang && mod.fnSignatureByLang[lang]) || mod.fnSignature;
-      mod.code = mod.starterCode;
-      state.lessonLangDropdownOpen = false;
-      state.lessonPatched = evaluateLessonModuleCode(mod, mod.code);
-      state.lessonHasRun = false;
-      state.lessonTrace = [];
-      state.lessonRuntimeShapes = null;
-      state.lessonStep = 0;
-      showToast('Switched Lesson IDE & Visualizer to ' + getLangMeta(lang).label);
-      renderApp();
-      if (typeof window.runLessonSimulation === 'function') {
-        window.runLessonSimulation({ silent: true, startAtFirstStep: true });
+      if ((mod.activeLanguage || avail[0]) === lang) {
+        state.lessonLangDropdownOpen = false;
+        renderApp();
+        return;
       }
+      state.lessonLangDropdownOpen = false;
+      confirmLessonUnsavedLeave('Switch Programming Language?', () => {
+        mod.activeLanguage = lang;
+        mod.starterCode = (mod.starterCodeByLang && mod.starterCodeByLang[lang]) || mod.starterCode;
+        mod.solutionCode = (mod.solutionCodeByLang && mod.solutionCodeByLang[lang]) || mod.solutionCode;
+        mod.fnSignature = (mod.fnSignatureByLang && mod.fnSignatureByLang[lang]) || mod.fnSignature;
+        mod.code = mod.starterCode;
+        state.lessonCodeDirty = false;
+        state.lessonPatched = evaluateLessonModuleCode(mod, mod.code);
+        state.lessonHasRun = false;
+        state.lessonTrace = [];
+        state.lessonRuntimeShapes = null;
+        state.lessonStep = 0;
+        showToast('Switched Lesson IDE to ' + getLangMeta(lang).label);
+        renderApp();
+        if (typeof window.runLessonSimulation === 'function') {
+          window.runLessonSimulation({ silent: true, startAtFirstStep: true });
+        }
+      });
     }
 
     function toggleLessonLangDropdown(ev) {
@@ -731,9 +768,12 @@
       cmdSearchQuery: '',    // the query the search engine actually ran with
 
       landingPreset: 0,
-      landingStep: 4,
+      landingStep: 0,
       landingPatched: false,
-      landingAiModalOpen: false,
+      mobileNavOpen: false,
+      accountMenuOpen: false,
+      lessonCodeDirty: false,
+      lessonLeaveModal: null,
 
       casesTab: 'All Public Cases',
       casesSearch: '',
@@ -742,7 +782,7 @@
       casesSort: 'Recommended',
       recommendedIndex: 0,
 
-      activeCaseId: 'case_tail_leak',
+      activeCaseId: 'case_hello_greeting',
       arenaTab: 'tests',
       arenaSuiteFilter: 'All',
       expandedTestIds: { t1: false, t2: false, t3: false, t4: false, t5: false },
@@ -794,10 +834,6 @@
       ideAcItems: [],
       ideExpandedModal: false,
 
-      // AI Step Explanation Modal State
-      aiModalOpen: false,
-      activeAiExplanationId: null,
-
       activeTraceId: 'tr_9f2a',
       traceStep: 0,
       tracePlaying: false,
@@ -823,6 +859,19 @@
       studioCaseTestSuiteFilter: 'All',
       studioCaseVerified: false,
       studioCaseVerifyReport: null,
+      studioTestValidation: null,
+      studioTestDryRun: null,
+      studioTestValidating: false,
+      studioTestPreviewSuite: 'All',
+      unreadNotificationsCount: 0,
+      statsModal: null,
+      statsSolvedPreview: null,
+      statsPartyPreview: null,
+      studioOverviewCases: null,
+      studioOverviewCasesTotal: 0,
+      studioOverviewLessons: null,
+      studioOverviewLessonsTotal: 0,
+      catalogCounts: null,
       studioCaseTagInput: '',
       studioCaseFormError: '',
       studioCaseNewNodeVal: 40,
@@ -1083,8 +1132,19 @@
       }
     }
 
+    function isPointerMemoryLesson(mod) {
+      if (!mod) return false;
+      if (['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7'].includes(mod.id)) return true;
+      const sample = `${mod.starterCode || ''}\n${mod.solutionCode || ''}\n${mod.fnSignature || ''}`;
+      return /\b(ListNode|TreeNode|DoublyListNode|freeHeap)\b|\.next\b|->next\b/.test(sample);
+    }
+    window.isPointerMemoryLesson = isPointerMemoryLesson;
+
     function evaluateLessonModuleCode(mod, codeStr) {
       if (!mod) return false;
+      if (!isPointerMemoryLesson(mod)) {
+        return String(codeStr || '').trim().length > 0;
+      }
       const noComments = (codeStr || '')
         .replace(/\/\*[\s\S]*?\*\//g, '')
         .replace(/\/\/.*$/gm, '')
@@ -1253,7 +1313,7 @@
             { fnName: 'main()', locals: { head: headAddr } }
           ],
           heap: makeHeap('leaked'),
-          isLeaked: vals.length > 1 || mod.id === 'm4' || mod.id === 'm5'
+          isLeaked: isPointerMemoryLesson(mod) ? (vals.length > 1 || mod.id === 'm4' || mod.id === 'm5') : false
         });
       }
       return steps;
@@ -1387,6 +1447,7 @@
         h.redo = [];
       }
       mod.code = ta.value;
+      state.lessonCodeDirty = ta.value !== (mod.starterCode || '');
       state.lessonPatched = evaluateLessonModuleCode(mod, ta.value);
       updateLessonIdeCursor(ta);
       saveDB();
@@ -1858,41 +1919,210 @@
         passRate: 100,
         status: 'UNSOLVED',
         description: '',
-        starterCode: `function removeTail(head) {\n  if (!head || !head.next) return null;\n  let curr = head;\n  while (curr.next.next) curr = curr.next;\n  // BUG: missing curr.next = null;\n  return head;\n}`,
+        starterCode: `function addNumbers(a, b) {\n  // BUG: subtracts instead of adding\n  return a - b;\n}`,
         draftCode: '',
-        solutionCode: `function removeTail(head) {\n  if (!head || !head.next) return null;\n  let curr = head;\n  while (curr.next.next) curr = curr.next;\n  curr.next = null;\n  return head;\n}`,
-        fnSignature: 'removeTail(head: ListNode | null)',
-        inputExample: 'head = { val: 10, next: { val: 20, next: { val: 30, next: null } } }',
-        expectedExample: '{ val: 10, next: { val: 20, next: null } } (0 leaks)',
-        tests: [
-          {
-            id: 't_' + Date.now() + '_1',
-            suite: 'Basic',
-            name: 'Case #1 · Single Node',
-            inputValues: [10],
-            inputDisplay: 'head = { val: 10, next: null }',
-            expectedDisplay: 'null (0 leaks)',
-            timeLimitMs: 25
-          },
-          {
-            id: 't_' + Date.now() + '_2',
-            suite: 'Complex',
-            name: 'Case #2 · Three Nodes Tail Unlink',
-            inputValues: [10, 20, 30],
-            inputDisplay: 'head = { val: 10, next: { val: 20, next: { val: 30, next: null } } }',
-            expectedDisplay: '{ val: 10, next: { val: 20, next: null } } (0 leaks)',
-            timeLimitMs: 50
-          }
-        ]
+        solutionCode: `function addNumbers(a, b) {\n  return a + b;\n}`,
+        availableLanguages: ['javascript', 'typescript'],
+        starterCodeByLang: {
+          javascript: `function addNumbers(a, b) {\n  // BUG: subtracts instead of adding\n  return a - b;\n}`,
+          typescript: `function addNumbers(a: number, b: number): number {\n  // BUG: subtracts instead of adding\n  return a - b;\n}`,
+        },
+        solutionCodeByLang: {
+          javascript: `function addNumbers(a, b) {\n  return a + b;\n}`,
+          typescript: `function addNumbers(a: number, b: number): number {\n  return a + b;\n}`,
+        },
+        fnSignatureByLang: {
+          javascript: 'addNumbers(a: number, b: number): number',
+          typescript: 'addNumbers(a: number, b: number): number',
+        },
+        fnSignature: 'addNumbers(a: number, b: number): number',
+        inputExample: 'a: number = 2, b: number = 3',
+        expectedExample: '5',
+        tests: [],
+        suiteTimeLimits: { basic: 50, complex: 150, random: 100 },
+        testGeneratorCode: window.CodeArenaTestKit
+          ? window.CodeArenaTestKit.buildTemplateGenerator('math')
+          : '',
+        randomTestConfig: null
       };
       state.studioCaseCodeTab = 'starter';
       state.studioCaseTestSuiteFilter = 'All';
       state.studioCaseVerified = false;
       state.studioCaseVerifyReport = null;
+      state.studioTestValidation = null;
+      state.studioTestDryRun = null;
+      state.studioTestValidating = false;
+      state.studioTestPreviewSuite = 'All';
       state.studioCaseTagInput = '';
       state.studioCaseFormError = '';
-      state.page = 'studio';
+      state.studioRandomPreview = [];
       state.studioSubPage = 'case-form';
+      renderApp();
+    }
+
+    function studioApplyTestGeneratorTemplate(kind) {
+      const d = state.studioCaseDraft;
+      if (!d || !window.CodeArenaTestKit) return;
+      d.testGeneratorCode = window.CodeArenaTestKit.buildTemplateGenerator(kind);
+      state.studioCaseVerified = false;
+      state.studioCaseVerifyReport = null;
+      state.studioTestValidation = null;
+      state.studioTestDryRun = null;
+      showToast(`Loaded "${kind}" TestKit generator template ✓`);
+      renderApp();
+    }
+
+    function studioInsertTestKitSnippet(kind) {
+      const d = state.studioCaseDraft;
+      if (!d) return;
+      const snippets = {
+        basic: `\ndescribe('Basic', () => {\n  it('handles baseline case', () => {\n    expectCase({ args: [/* input */], expected: /* output */ });\n  });\n});\n`,
+        complex: `\ndescribe('Complex', () => {\n  it('handles edge / stress case', () => {\n    expectCase({ args: [/* edge input */], expected: /* output */, tags: ['edge'] });\n  });\n});\n`,
+        random: `\ndescribe('Random', () => {\n  repeat(10, (i) => {\n    const n: number = gen.int(-100, 100);\n    it(\`random case #\${i + 1}\`, () => {\n      // Omit expected to auto-compute from Reference Solution\n      expectCase({ args: [n] });\n    });\n  });\n});\n`,
+        intArray: `\n    const nums: number[] = gen.intArray(3, 15, -50, 50, { unique: false, sorted: false });\n`,
+        autoExpected: `\n    it('auto-expected test', () => {\n      expectCase({ args: [gen.int(1, 100)] }); // expected computed from Reference Solution\n    });\n`,
+      };
+      const text = snippets[kind] || '';
+      if (!text) return;
+      d.testGeneratorCode = (d.testGeneratorCode || '') + text;
+      state.studioCaseVerified = false;
+      renderApp();
+      const ta = document.getElementById('studio-test-generator-editor');
+      if (ta) {
+        ta.focus();
+        ta.scrollTop = ta.scrollHeight;
+      }
+    }
+
+    function applyStudioCaseTemplate(kind) {
+      const d = state.studioCaseDraft;
+      if (!d) return;
+      if (kind === 'math') {
+        d.title = 'Add Two Numbers';
+        d.slug = 'add-two-numbers-' + String(Date.now()).slice(-4);
+        d.difficulty = 'EASY';
+        d.xp = 40;
+        d.points = 80;
+        d.tags = ['Beginner', 'Math'];
+        d.description = 'Fix `addNumbers(a, b)` so it returns the sum `a + b`.';
+        d.starterCode = 'function addNumbers(a, b) {\n  return a - b;\n}';
+        d.solutionCode = 'function addNumbers(a, b) {\n  return a + b;\n}';
+        d.starterCodeByLang = { javascript: d.starterCode, python: 'def add_numbers(a, b):\n    return a - b' };
+        d.solutionCodeByLang = { javascript: d.solutionCode, python: 'def add_numbers(a, b):\n    return a + b' };
+        d.availableLanguages = ['javascript', 'python'];
+        d.fnSignature = 'addNumbers(a: number, b: number): number';
+        d.fnSignatureByLang = { javascript: 'addNumbers(a: number, b: number): number', python: 'add_numbers(a: int, b: int) -> int' };
+        d.inputExample = 'a: number = 2, b: number = 3';
+        d.expectedExample = '5';
+        d.suiteTimeLimits = { basic: 50, complex: 120, random: 80 };
+        d.testGeneratorCode = window.CodeArenaTestKit ? window.CodeArenaTestKit.buildTemplateGenerator('math') : '';
+        d.tests = [];
+        d.randomTestConfig = null;
+      } else if (kind === 'array') {
+        d.title = 'Sum All Numbers in a List';
+        d.slug = 'sum-list-' + String(Date.now()).slice(-4);
+        d.difficulty = 'EASY';
+        d.xp = 60;
+        d.points = 120;
+        d.tags = ['Beginner', 'Lists'];
+        d.description = 'Return the sum of every number in `nums`.';
+        d.starterCode = 'function sumList(nums) {\n  let total = 0;\n  for (let i = 1; i < nums.length; i++) total += nums[i];\n  return total;\n}';
+        d.solutionCode = 'function sumList(nums) {\n  let total = 0;\n  for (let i = 0; i < nums.length; i++) total += nums[i];\n  return total;\n}';
+        d.starterCodeByLang = { javascript: d.starterCode, python: 'def sum_list(nums):\n    return sum(nums[1:])' };
+        d.solutionCodeByLang = { javascript: d.solutionCode, python: 'def sum_list(nums):\n    return sum(nums)' };
+        d.availableLanguages = ['javascript', 'python'];
+        d.fnSignature = 'sumList(nums: number[]): number';
+        d.fnSignatureByLang = { javascript: 'sumList(nums: number[]): number', python: 'sum_list(nums: list[int]) -> int' };
+        d.inputExample = 'nums: number[] = [1, 2, 3, 4]';
+        d.expectedExample = '10';
+        d.suiteTimeLimits = { basic: 50, complex: 150, random: 100 };
+        d.testGeneratorCode = window.CodeArenaTestKit ? window.CodeArenaTestKit.buildTemplateGenerator('array') : '';
+        d.tests = [];
+        d.randomTestConfig = null;
+      } else if (kind === 'string') {
+        d.title = 'Reverse a String';
+        d.slug = 'reverse-string-' + String(Date.now()).slice(-4);
+        d.difficulty = 'EASY';
+        d.xp = 45;
+        d.points = 90;
+        d.tags = ['Beginner', 'Strings'];
+        d.description = 'Return `text` reversed character-by-character.';
+        d.starterCode = 'function reverseText(text) {\n  return text;\n}';
+        d.solutionCode = 'function reverseText(text) {\n  return text.split("").reverse().join("");\n}';
+        d.starterCodeByLang = { javascript: d.starterCode, python: 'def reverse_text(text):\n    return text' };
+        d.solutionCodeByLang = { javascript: d.solutionCode, python: 'def reverse_text(text):\n    return text[::-1]' };
+        d.availableLanguages = ['javascript', 'python'];
+        d.fnSignature = 'reverseText(text: string): string';
+        d.fnSignatureByLang = { javascript: 'reverseText(text: string): string', python: 'reverse_text(text: str) -> str' };
+        d.inputExample = 'text: string = "hello"';
+        d.expectedExample = '"olleh"';
+        d.suiteTimeLimits = { basic: 50, complex: 120, random: 80 };
+        d.testGeneratorCode = window.CodeArenaTestKit ? window.CodeArenaTestKit.buildTemplateGenerator('string') : '';
+        d.tests = [];
+        d.randomTestConfig = null;
+      }
+      state.studioCaseVerified = false;
+      state.studioCaseVerifyReport = null;
+      state.studioTestValidation = null;
+      state.studioTestDryRun = null;
+      state.studioRandomPreview = [];
+      showToast('Applied starter template with Basic/Complex/Random TestKit generator ✓');
+      renderApp();
+    }
+
+    function applyStudioLessonTemplate(kind) {
+      const d = state.studioLessonDraft;
+      if (!d) return;
+      if (kind === 'print') {
+        d.title = 'Printing Your First Message';
+        d.subtitle = 'Display friendly output from your very first program.';
+        d.difficulty = 'EASY';
+        d.xpReward = 50;
+        d.estimatedMinutes = 6;
+        d.tags = ['Beginner', 'Print'];
+        d.overview = 'Start from zero by printing and returning your first greeting.';
+        d.objectives = ['Print text to the screen', 'Combine words with +'];
+        if (d.modules && d.modules[0]) {
+          d.modules[0].title = 'Print Hello';
+          d.modules[0].shortLabel = '01. Print Hello';
+          d.modules[0].p1 = 'Text inside quotes is called a string. Print it with console.log or print.';
+          d.modules[0].starterCode = 'function greet() {\n  console.log("Hello, CodeArena!");\n  return "Hello, CodeArena!";\n}';
+          d.modules[0].solutionCode = d.modules[0].starterCode;
+        }
+      } else if (kind === 'loops') {
+        d.title = 'Variables & For Loops';
+        d.subtitle = 'Repeat actions automatically with a counter variable.';
+        d.difficulty = 'EASY';
+        d.xpReward = 80;
+        d.estimatedMinutes = 10;
+        d.tags = ['Beginner', 'Loops'];
+        d.overview = 'Learn how a loop counter grows step-by-step to compute a total.';
+        d.objectives = ['Track a running total', 'Write a for loop from 1 to N'];
+        if (d.modules && d.modules[0]) {
+          d.modules[0].title = 'Sum 1 to N';
+          d.modules[0].shortLabel = '01. Sum 1 to N';
+          d.modules[0].p1 = 'Add each number i from 1 through n into total.';
+          d.modules[0].starterCode = 'function sumTo(n) {\n  let total = 0;\n  for (let i = 1; i <= n; i++) total += i;\n  return total;\n}';
+          d.modules[0].solutionCode = d.modules[0].starterCode;
+        }
+      } else if (kind === 'lists') {
+        d.title = 'Lists & Helper Functions';
+        d.subtitle = 'Loop through lists and reuse clean functions.';
+        d.difficulty = 'MEDIUM';
+        d.xpReward = 100;
+        d.estimatedMinutes = 12;
+        d.tags = ['Intermediate', 'Lists'];
+        d.overview = 'Read elements by index 0 and build reusable list helpers.';
+        d.objectives = ['Read list items by index', 'Find the largest item in a list'];
+        if (d.modules && d.modules[0]) {
+          d.modules[0].title = 'Find Max Score';
+          d.modules[0].shortLabel = '01. Find Max';
+          d.modules[0].p1 = 'Start best at nums[0] and update whenever you see a larger number.';
+          d.modules[0].starterCode = 'function findMax(nums) {\n  let best = nums[0];\n  for (let i = 1; i < nums.length; i++) if (nums[i] > best) best = nums[i];\n  return best;\n}';
+          d.modules[0].solutionCode = d.modules[0].starterCode;
+        }
+      }
+      showToast('Applied lesson starter template ✓');
       renderApp();
     }
 
@@ -1905,6 +2135,9 @@
         id: t.id || ('t_' + Date.now() + '_' + idx),
         suite: t.suite || 'Basic',
         name: t.name || `Case #${idx + 1}`,
+        args: Array.isArray(t.args) ? t.args : undefined,
+        expected: t.expected,
+        paramNames: Array.isArray(t.paramNames) ? t.paramNames : undefined,
         inputValues: Array.isArray(t.inputValues) ? t.inputValues : undefined,
         treeSpec: t.treeSpec,
         treeDepth: t.treeDepth,
@@ -1915,15 +2148,31 @@
         expectedDisplay: t.expectedDisplay || '',
         timeLimitMs: Number(t.timeLimitMs) || 25
       }));
+      clone.suiteTimeLimits = clone.suiteTimeLimits
+        ? {
+            basic: Number(clone.suiteTimeLimits.basic) || 50,
+            complex: Number(clone.suiteTimeLimits.complex) || 150,
+            random: Number(clone.suiteTimeLimits.random) || 100,
+          }
+        : { basic: 50, complex: 150, random: 100 };
+      if (!clone.testGeneratorCode || !clone.testGeneratorCode.trim()) {
+        clone.testGeneratorCode = window.CodeArenaTestKit
+          ? window.CodeArenaTestKit.buildTemplateGenerator('math')
+          : '';
+      }
       state.studioCaseFormMode = 'edit';
       state.studioCaseDraft = clone;
       state.studioCaseCodeTab = 'starter';
       state.studioCaseTestSuiteFilter = 'All';
       state.studioCaseVerified = false;
       state.studioCaseVerifyReport = null;
+      state.studioTestValidation = null;
+      state.studioTestDryRun = null;
+      state.studioTestValidating = false;
+      state.studioTestPreviewSuite = 'All';
       state.studioCaseTagInput = '';
       state.studioCaseFormError = '';
-      state.page = 'studio';
+      state.studioRandomPreview = [];
       state.studioSubPage = 'case-form';
       renderApp();
     }
@@ -2651,64 +2900,7 @@
       return html;
     }
 
-    function openAiStepExplanationModal() {
-      if (state.arenaMode === 'party') {
-        showToast('AI & Crime Scene helpers are disabled in competitive Party matches');
-        return;
-      }
-      const c = getActiveCase();
-      if (!state.arenaTrace || state.arenaTrace.length === 0) {
-        state.arenaTrace = generateExecutionTrace(c, c.draftCode);
-      }
-      const stepIdx = Math.max(0, Math.min(state.arenaTrace.length - 1, state.arenaStep));
-      const snap = state.arenaTrace[stepIdx];
-      const codeLines = c.draftCode.split('\n');
-      const activeCodeLine = (codeLines[snap.line - 1] || '').trim();
-      const stackSummary = snap.callStack
-        .map((f, idx) => `- **Frame #${idx + 1} — \`${f.fnName}\`**: ${Object.entries(f.locals).map(([k, v]) => `\`${k} = ${v}\``).join(', ')}`)
-        .join('\n');
-      const heapSummary = snap.heap
-        .map(n => `- **\`${n.id}\` (${n.label})**: \`val = ${n.val}\`, \`next -> ${n.next}\` — Status: **${n.status.toUpperCase()}**`)
-        .join('\n');
-
-      const mdReport = [
-        `## Forensic Trace Analysis · Step ${stepIdx + 1} of ${state.arenaTrace.length}`,
-        `> **Diagnostic Summary:** ${snap.aiInsight}`,
-        `### 1. Active Instruction (Line ${snap.line})`,
-        `\`\`\`javascript\n// Executing Line ${snap.line}\n${activeCodeLine || '// (empty line)'}\n\`\`\``,
-        `### 2. Call Stack Frame Inspection`,
-        stackSummary,
-        `### 3. Heap Memory & Pointer Topology`,
-        heapSummary,
-        snap.isLeaked
-          ? `### 4. Recommended Remediation\n- Sever the dangling strong reference before returning from \`${snap.callStack[0] ? snap.callStack[0].fnName : 'function'}\`.\n- Assign \`null\` to the trailing pointer (e.g. \`curr.next = null;\`) so Garbage Collection can reclaim the orphaned block.`
-          : `### 4. Memory Integrity Verification\n- All reachable heap nodes have valid terminal pointers with **0 leaked allocations**.`
-      ].join('\n\n');
-
-      const entryId = 'ai_exp_' + Date.now();
-      const record = {
-        id: entryId,
-        caseId: c.id,
-        caseTitle: c.title,
-        stepNumber: stepIdx + 1,
-        totalSteps: state.arenaTrace.length,
-        line: snap.line,
-        isLeaked: snap.isLeaked,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-        markdown: mdReport
-      };
-
-      if (!Array.isArray(db.aiStepExplanations)) db.aiStepExplanations = [];
-      db.aiStepExplanations.unshift(record);
-      if (db.aiStepExplanations.length > 20) db.aiStepExplanations.pop();
-      saveDB();
-
-      state.activeAiExplanationId = entryId;
-      state.aiModalOpen = true;
-      renderModal();
-    }
-
-    // =========================================================================
+      // =========================================================================
     // 7. VISUALIZER TEST CASE SELECTOR & MANUAL INPUT ENGINE
     // =========================================================================
     function getActiveVizInputConfig(caseObj) {
@@ -4177,6 +4369,8 @@
 
     const PROTECTED_ROUTES = [
       'arena',
+      'studio-case-editor',
+      'studio-lesson-editor',
       'case-results',
       'party-results',
       'studio',
@@ -4291,7 +4485,7 @@
     // =========================================================================
     function renderAuthHeader(activeNav) {
       const isSignedIn = !!(db.session && db.session.signedIn);
-      const unread = db.notifications.filter(n => n.unread).length;
+      const unread = db.notifications.length > 0 ? db.notifications.filter(n => n.unread).length : (state.unreadNotificationsCount || 0);
       const user = db.session.user;
       const initial = (user.name || 'N').charAt(0).toUpperCase();
 
@@ -4315,501 +4509,449 @@
 
       return `
         <header class="sticky top-0 z-30 border-b border-light-outline dark:border-dark-outline bg-light-surface-container dark:bg-dark-surface-container">
-          <div class="max-w-7xl mx-auto px-page-margin h-14 flex items-center justify-between gap-gutter-md">
-            <div class="flex items-center gap-gutter-lg">
-              <a href="#landing" onclick="event.preventDefault(); navigate('landing');" class="flex items-center gap-gutter-sm text-light-on-surface dark:text-dark-on-surface">
-                <span class="w-8 h-8 rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary inline-flex items-center justify-center">
-                  <span class="material-symbols-outlined text-title-md" aria-hidden="true">bug_report</span>
-                </span>
+          <div class="max-w-7xl mx-auto px-3 sm:px-page-margin h-14 flex items-center justify-between gap-2 sm:gap-gutter-md">
+            <div class="flex items-center gap-2 sm:gap-gutter-lg min-w-0">
+              <button
+                type="button"
+                onclick="state.mobileNavOpen = !state.mobileNavOpen; state.accountMenuOpen = false; renderApp();"
+                aria-label="Toggle navigation menu"
+                aria-expanded="${state.mobileNavOpen ? 'true' : 'false'}"
+                class="md:hidden w-9 h-9 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline inline-flex items-center justify-center text-light-on-surface dark:text-dark-on-surface shrink-0"
+              >
+                <span class="material-symbols-outlined text-title-md">${state.mobileNavOpen ? 'close' : 'menu'}</span>
+              </button>
+              <a href="#landing" onclick="event.preventDefault(); state.mobileNavOpen=false; state.accountMenuOpen=false; navigate('landing');" class="flex items-center gap-2 text-light-on-surface dark:text-dark-on-surface shrink-0">
+                <img src="/favicon.svg" alt="" width="32" height="32" class="w-8 h-8 shrink-0 drop-shadow-[0_0_8px_rgba(34,211,238,0.28)]" aria-hidden="true" />
                 <span data-design-text-token="title-md" class="font-title text-title-md tracking-tight">CodeArena</span>
               </a>
-              <nav aria-label="Primary" class="hidden md:flex items-center gap-gutter-xs">
-                ${navItem('landing', 'Sandbox', false)}
-                ${navItem('cases', 'Train Solo', false)}
+              <nav aria-label="Primary" class="hidden md:flex items-center gap-1">
+                ${navItem('landing', 'Home', false)}
                 ${navItem('lessons-list', 'Lessons', false)}
+                ${navItem('cases', 'Practice', false)}
                 ${navItem('party-hub', 'Party', true)}
-                ${isSignedIn ? navItem('studio', 'Studio', true) : ''}
+                <a href="/docs" class="px-gutter-sm py-1.5 rounded font-label text-label-lg transition-colors ${activeNav === 'docs' ? 'bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface' : 'text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface'}">Docs</a>
               </nav>
             </div>
 
-            <div class="flex items-center gap-gutter-sm">
-              <button type="button" onclick="openCommandPalette()" class="hidden sm:inline-flex items-center gap-gutter-sm px-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-light-on-surface-variant dark:text-dark-on-surface-variant text-label-sm">
-                <span class="material-symbols-outlined text-label-sm" aria-hidden="true">search</span>
-                <span data-design-text-token="label-sm">Search</span>
-                <kbd class="font-mono text-mono-sm px-gutter-xs rounded bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline">⌘K</kbd>
-              </button>
+            <div class="flex items-center gap-2 shrink-0">
               ${isSignedIn ? `
-                <button type="button" onclick="state.drawerOpen = !state.drawerOpen; renderDrawer();" aria-label="Notifications (${unread} unread)" class="relative w-9 h-9 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline inline-flex items-center justify-center text-light-on-surface dark:text-dark-on-surface">
+                <button type="button" onclick="state.accountMenuOpen=false; state.mobileNavOpen=false; state.drawerOpen = !state.drawerOpen; renderDrawer();" aria-label="Notifications (${unread} unread)" class="relative w-9 h-9 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline inline-flex items-center justify-center text-light-on-surface dark:text-dark-on-surface shrink-0">
                   <span class="material-symbols-outlined text-title-md">notifications</span>
-                  ${unread > 0 ? `<span class="absolute -top-1 -right-1 min-w-4 h-4 px-gutter-xs rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-mono text-mono-sm tabular-nums inline-flex items-center justify-center" aria-hidden="true">${unread}</span>` : ''}
+                  ${unread > 0 ? `<span class="absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-mono text-[10px] tabular-nums inline-flex items-center justify-center" aria-hidden="true">${unread}</span>` : ''}
                 </button>
-                <a href="#stats" onclick="event.preventDefault(); navigate('stats');" class="inline-flex items-center gap-gutter-xs pl-gutter-xs pr-gutter-sm py-gutter-xs rounded-full ${activeNav === 'stats' ? 'bg-light-primary-container dark:bg-dark-primary-container border-indigo-signal' : 'bg-light-surface-container-high dark:bg-dark-surface-container-high border-light-outline dark:border-dark-outline'} border">
-                  <span class="w-6 h-6 rounded-full bg-gradient-to-br from-emerald-heap to-sky-trace text-black font-bold font-mono text-mono-sm inline-flex items-center justify-center">${initial}</span>
-                  <span data-design-text-token="label-sm" class="font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface">${user.handle}</span>
-                </a>
+                <div class="relative">
+                  <button
+                    type="button"
+                    onclick="state.accountMenuOpen = !state.accountMenuOpen; state.mobileNavOpen = false; renderApp();"
+                    aria-expanded="${state.accountMenuOpen ? 'true' : 'false'}"
+                    class="inline-flex items-center gap-1.5 pl-1.5 pr-2.5 py-1 rounded-full ${activeNav === 'stats' || activeNav === 'studio' || activeNav === 'settings' ? 'bg-light-primary-container dark:bg-dark-primary-container border-indigo-signal' : 'bg-light-surface-container-high dark:bg-dark-surface-container-high border-light-outline dark:border-dark-outline'} border max-w-[160px] sm:max-w-[200px]"
+                  >
+                    <span class="w-6 h-6 rounded-full bg-gradient-to-br from-emerald-heap to-sky-trace text-black font-bold font-mono text-mono-sm inline-flex items-center justify-center shrink-0">${initial}</span>
+                    <span data-design-text-token="label-sm" class="hidden sm:inline font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface truncate">${user.handle}</span>
+                    <span class="material-symbols-outlined text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">expand_more</span>
+                  </button>
+                  ${state.accountMenuOpen ? `
+                    <div class="absolute right-0 mt-2 w-52 rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline shadow-xl py-1.5 z-50">
+                      <div class="px-3 py-2 border-b border-light-outline-variant dark:border-dark-outline-variant">
+                        <div class="font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface truncate">${user.handle}</div>
+                        <div class="font-mono text-[11px] text-emerald-heap">${(user.xp || 0).toLocaleString()} XP</div>
+                      </div>
+                      <button type="button" onclick="state.accountMenuOpen=false; navigate('stats');" class="w-full text-left px-3 py-2 text-body-sm hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high flex items-center gap-2">
+                        <span class="material-symbols-outlined text-label-lg" aria-hidden="true">bar_chart</span>
+                        <span>My Progress</span>
+                      </button>
+                      <button type="button" onclick="state.accountMenuOpen=false; navigate('studio');" class="w-full text-left px-3 py-2 text-body-sm hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high flex items-center gap-2">
+                        <span class="material-symbols-outlined text-label-lg" aria-hidden="true">edit_note</span>
+                        <span>Creator Studio</span>
+                      </button>
+                      <button type="button" onclick="state.accountMenuOpen=false; navigate('settings');" class="w-full text-left px-3 py-2 text-body-sm hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high flex items-center gap-2">
+                        <span class="material-symbols-outlined text-label-lg" aria-hidden="true">settings</span>
+                        <span>Settings</span>
+                      </button>
+                      <div class="my-1 border-t border-light-outline-variant dark:border-dark-outline-variant"></div>
+                      <button type="button" onclick="state.accountMenuOpen=false; handleLogout(this);" class="w-full text-left px-3 py-2 text-body-sm text-crimson-leak hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high flex items-center gap-2">
+                        <span class="material-symbols-outlined text-label-lg" aria-hidden="true">logout</span>
+                        <span>Sign Out</span>
+                      </button>
+                    </div>
+                  ` : ''}
+                </div>
               ` : `
-                <button type="button" onclick="navigate('auth')" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm hover:opacity-90">
+                <button type="button" onclick="state.mobileNavOpen=false; navigate('auth')" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm hover:opacity-90 shrink-0">
                   <span class="material-symbols-outlined text-label-sm" aria-hidden="true">login</span>
                   <span>Login</span>
                 </button>
               `}
             </div>
           </div>
+
+          ${state.mobileNavOpen ? `
+            <nav aria-label="Mobile navigation" class="md:hidden border-t border-light-outline dark:border-dark-outline bg-light-surface-container-low dark:bg-dark-surface-container-low px-3 py-2 flex flex-col gap-1">
+              <a href="#landing" onclick="event.preventDefault(); state.mobileNavOpen=false; navigate('landing');" class="px-3 py-2 rounded font-label text-label-lg ${activeNav === 'landing' ? 'bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface' : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'}">Home</a>
+              <a href="#lessons-list" onclick="event.preventDefault(); state.mobileNavOpen=false; navigate('lessons-list');" class="px-3 py-2 rounded font-label text-label-lg ${activeNav === 'lessons-list' ? 'bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface' : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'}">Lessons</a>
+              <a href="#cases" onclick="event.preventDefault(); state.mobileNavOpen=false; navigate('cases');" class="px-3 py-2 rounded font-label text-label-lg ${activeNav === 'cases' ? 'bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface' : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'}">Practice</a>
+              <a href="#party-hub" onclick="event.preventDefault(); state.mobileNavOpen=false; if(!requireAuth('join Party Matches')) return; navigate('party-hub');" class="px-3 py-2 rounded font-label text-label-lg ${activeNav === 'party-hub' ? 'bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface' : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'}">Party</a>
+              <a href="/docs" class="px-3 py-2 rounded font-label text-label-lg ${activeNav === 'docs' ? 'bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface' : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'}">Docs</a>
+              ${isSignedIn ? `
+                <div class="my-1 border-t border-light-outline-variant dark:border-dark-outline-variant"></div>
+                <a href="#stats" onclick="event.preventDefault(); state.mobileNavOpen=false; navigate('stats');" class="px-3 py-2 rounded font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">My Progress</a>
+                <a href="#studio" onclick="event.preventDefault(); state.mobileNavOpen=false; navigate('studio');" class="px-3 py-2 rounded font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Creator Studio</a>
+                <a href="#settings" onclick="event.preventDefault(); state.mobileNavOpen=false; navigate('settings');" class="px-3 py-2 rounded font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Settings</a>
+              ` : ''}
+            </nav>
+          ` : ''}
         </header>
+        ${(() => {
+          const ap = db.activeParty;
+          if (!ap || !ap.code) return '';
+          if (state.page === 'party-lobby' || (state.page === 'arena' && state.arenaMode === 'party')) return '';
+          const isLive = ap.status === 'IN_PROGRESS';
+          let timeLeftLabel = '';
+          if (isLive && ap.endsAt) {
+            const sec = Math.max(0, Math.floor((new Date(ap.endsAt).getTime() - Date.now()) / 1000));
+            const mm = Math.floor(sec / 60);
+            const ss = String(sec % 60).padStart(2, '0');
+            timeLeftLabel = ` · ${mm}:${ss} left`;
+          }
+          return `
+            <div role="region" aria-label="Active Party Session" class="sticky top-14 z-20 border-b ${isLive ? 'border-amber-ai/60 bg-amber-ai/10' : 'border-indigo-signal/60 bg-light-primary-container/90 dark:bg-dark-primary-container/90'} backdrop-blur-sm">
+              <div class="max-w-7xl mx-auto px-3 sm:px-page-margin py-2 flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-2 min-w-0">
+                  <span class="w-2.5 h-2.5 rounded-full ${isLive ? 'bg-amber-ai animate-pulse' : 'bg-emerald-heap animate-pulse'} shrink-0" aria-hidden="true"></span>
+                  <span class="font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface truncate">
+                    ${isLive ? `Live ${ap.mode || ''} Party Match in progress (${ap.code}${timeLeftLabel})` : `You are in Party Waiting Room ${ap.code} (${ap.mode || 'Party'})`}
+                  </span>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                  <button type="button" onclick="rejoinActivePartyAction()" class="inline-flex items-center gap-1 px-3 py-1 rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm hover:opacity-90">
+                    <span class="material-symbols-outlined text-label-sm" aria-hidden="true">sports_esports</span>
+                    <span>${isLive ? 'Rejoin Live Match' : 'Return to Waiting Room'}</span>
+                  </button>
+                  <button type="button" onclick="leaveActivePartyBannerAction()" class="px-2.5 py-1 rounded border border-crimson-leak/70 text-crimson-leak font-label text-label-sm hover:bg-crimson-leak/10">
+                    Leave
+                  </button>
+                </div>
+              </div>
+            </div>
+          `;
+        })()}
       `;
     }
 
     // =========================================================================
-    // 12. PAGE 1: LANDING GUEST SANDBOX
+    // 12. PAGE 1: BEGINNER-FRIENDLY HOME & INTERACTIVE SANDBOX
     // =========================================================================
     const LANDING_PRESETS = [
       {
-        label: '1. Linked List Leak (Crime Scene)',
-        dot: true,
-        hint: 'Click Drop -> NULL or step through the traversal',
-        file: 'removeTail.js',
+        label: '1. Print a Message',
+        hint: 'Press Step Forward to watch how a program prints text.',
+        file: 'hello.js',
         lines: [
-          'function removeTail(head) {',
-          '  let curr = head;',
-          '  while (curr.next && curr.next.next) {',
-          '    curr = curr.next;',
-          '  return head; // BUG: curr.next still linked',
-          '}'
+          'let name = "Maya";',
+          'let greeting = "Hello, " + name + "!";',
+          'console.log(greeting);',
         ],
-        patchedLine: '  curr.next = null; return head; // PATCHED ✓',
         steps: [
           {
             activeIdx: 0,
-            inlineVar: 'head=0x12',
-            stack: ['main() · head=0x12', 'removeTail(head) · entry'],
-            activeNode: '0x12',
-            leaked: false,
-            badge: 'TRACING',
-            aiText: 'Entry: `removeTail(0x12)` is pushed onto the Call Stack with `head` pointing to Node `0x12` (`val: 10`).',
-            aiMarkdown: `## Forensic Step 1 / 5 · Function Entry\n\n> **Call Stack Frame Pushed:** \`removeTail(head = 0x12)\`\n\n### Current Execution State\n- **Active Line 10:** \`function removeTail(head) {\`\n- **Heap Allocation:** Three linked nodes exist on the heap: \`0x12 (10) -> 0x4A (20) -> 0x8F (30) -> null\`.\n\n### Why It Matters\n- The caller \`main()\` passes a reference \`0x12\` to the head of the singly linked list.`
+            inlineVar: 'name = "Maya"',
+            badge: 'STEP 1',
+            vars: [{ name: 'name', value: '"Maya"' }],
+            output: [],
+            note: 'Line 1 creates a labeled box (variable) called `name` and puts `"Maya"` inside it.',
           },
           {
             activeIdx: 1,
-            inlineVar: 'curr=0x12',
-            stack: ['main() · head=0x12', 'removeTail() · curr=0x12'],
-            activeNode: '0x12',
-            leaked: false,
-            badge: 'TRACING',
-            aiText: 'Local cursor `curr` is initialized to `0x12` so we can traverse without mutating `head`.',
-            aiMarkdown: `## Forensic Step 2 / 5 · Cursor Initialization\n\n> **Variable Binding:** \`let curr = head;\` sets \`curr = 0x12\`.\n\n### Call Stack & Heap Impact\n- **\`head\`**: \`0x12\` (preserved for return)\n- **\`curr\`**: \`0x12\` (traversal cursor)\n\n### Next Operation\n- The \`while\` loop will inspect \`curr.next.next\` (\`0x8F\`) to check whether \`curr\` has reached the second-to-last node.`
+            inlineVar: 'greeting = "Hello, Maya!"',
+            badge: 'STEP 2',
+            vars: [
+              { name: 'name', value: '"Maya"' },
+              { name: 'greeting', value: '"Hello, Maya!"' },
+            ],
+            output: [],
+            note: 'Line 2 joins `"Hello, "`, the value in `name`, and `"!"` to build `"Hello, Maya!"`.',
           },
           {
             activeIdx: 2,
-            inlineVar: 'curr.next.next=0x8F',
-            stack: ['main() · head=0x12', 'removeTail() · curr=0x12'],
-            activeNode: '0x12',
-            leaked: false,
-            badge: 'TRACING',
-            aiText: 'Loop condition `curr.next && curr.next.next` evaluates to `0x8F` (truthy) — entering loop body.',
-            aiMarkdown: `## Forensic Step 3 / 5 · Loop Condition Check\n\n> **Guard Evaluation:** \`curr.next.next\` resolves to \`0x8F\` (non-null).\n\n### Pointer Dereference Chain\n- \`curr\` -> \`0x12\`\n- \`curr.next\` -> \`0x4A\`\n- \`curr.next.next\` -> \`0x8F\` (truthy)\n\n### Execution Flow\n- Control enters the loop body on Line 13 to advance \`curr\` one node forward.`
+            inlineVar: 'Printed!',
+            badge: 'DONE',
+            vars: [
+              { name: 'name', value: '"Maya"' },
+              { name: 'greeting', value: '"Hello, Maya!"' },
+            ],
+            output: ['Hello, Maya!'],
+            note: 'Line 3 prints the message to the screen. That is your very first program!',
+          },
+        ],
+      },
+      {
+        label: '2. Variables & Score',
+        hint: 'Watch how a variable changes as your score goes up.',
+        file: 'score.js',
+        lines: [
+          'let score = 10;',
+          'score = score + 5;',
+          'score = score * 2;',
+          'console.log(score);',
+        ],
+        steps: [
+          {
+            activeIdx: 0,
+            inlineVar: 'score = 10',
+            badge: 'STEP 1',
+            vars: [{ name: 'score', value: '10' }],
+            output: [],
+            note: 'Start with a variable `score` set to `10`.',
+          },
+          {
+            activeIdx: 1,
+            inlineVar: 'score = 15',
+            badge: 'STEP 2',
+            vars: [{ name: 'score', value: '15' }],
+            output: [],
+            note: 'Add `5` bonus points. Now `score` updates from `10` to `15`.',
+          },
+          {
+            activeIdx: 2,
+            inlineVar: 'score = 30',
+            badge: 'STEP 3',
+            vars: [{ name: 'score', value: '30' }],
+            output: [],
+            note: 'Multiply by `2` for a double-score power-up. Now `score` is `30`!',
           },
           {
             activeIdx: 3,
-            inlineVar: 'curr=0x4A',
-            stack: ['main() · head=0x12', 'removeTail() · curr=0x4A'],
-            activeNode: '0x4A',
-            leaked: false,
-            badge: 'TRACING',
-            aiText: '`curr` advances to Node `0x4A` (`val: 20`). Now `curr.next.next` is `null`, so the loop terminates.',
-            aiMarkdown: `## Forensic Step 4 / 5 · Cursor Advances to \`0x4A\`\n\n> **Pointer Update:** \`curr = curr.next;\` moves \`curr\` from \`0x12\` to \`0x4A\`.\n\n### Loop Termination\n- At \`curr = 0x4A\`, \`curr.next\` is \`0x8F\`, and \`curr.next.next\` is \`null\`.\n- The \`while\` loop exits cleanly with \`curr\` positioned right before the tail node \`0x8F\`.`
+            inlineVar: 'Output: 30',
+            badge: 'DONE',
+            vars: [{ name: 'score', value: '30' }],
+            output: ['30'],
+            note: 'Print the final score `30` to the screen.',
           },
-          {
-            activeIdx: 4,
-            inlineVar: 'curr.next=0x8F (!)',
-            stack: ['main() · head=0x12', 'removeTail() · curr=0x4A (RET)'],
-            activeNode: '0x4A',
-            leaked: true,
-            badge: 'LEAK DETECTED',
-            aiText: 'BUG: `curr` stopped at Node `0x4A`, but `curr.next` still points to `0x8F` instead of `null`, leaking the tail node!',
-            aiMarkdown: `## Forensic Step 5 / 5 · Memory Leak Detected!\n\n> **Root Cause:** Returning \`head\` without severing \`curr.next\` keeps Node \`0x8F\` strongly reachable.\n\n### Broken Heap Topology\n- **\`0x12 (val: 10)\`** -> \`0x4A\`\n- **\`0x4A (val: 20)\`** -> \`0x8F\` *(dangling tail link)*\n- **\`0x8F (val: 30)\`** -> \`null\` *(should have been unlinked)*\n\n### How to Patch\n\`\`\`javascript\ncurr.next = null; // Unlink tail node 0x8F before returning\nreturn head;\n\`\`\``
-          }
-        ]
+        ],
       },
       {
-        label: '2. Recursion Stack Overflow',
-        dot: false,
-        hint: 'Click Drop -> NULL to insert base-case guard',
-        file: 'countTree.js',
+        label: '3. Decisions (If / Else)',
+        hint: 'See how code chooses a path based on a condition.',
+        file: 'checkPass.js',
         lines: [
-          'function countTree(node) {',
-          '  // Missing: if (!node) return 0;',
-          '  const L = countTree(node.left);',
-          '  const R = countTree(node.right);',
-          '  return 1 + L + R; // Crash on null leaf',
-          '}'
+          'let score = 75;',
+          'if (score >= 60) {',
+          '  console.log("PASS!");',
+          '} else {',
+          '  console.log("TRY AGAIN");',
+          '}',
         ],
-        patchedLine: '  if (!node) return 0; // GUARD PATCHED ✓',
         steps: [
           {
             activeIdx: 0,
-            inlineVar: 'node=0x12',
-            stack: ['main() · depth=0', 'countTree(0x12) · depth=1'],
-            activeNode: '0x12',
-            leaked: false,
-            badge: 'TRACING',
-            aiText: 'Frame 1: `countTree(0x12)` starts at root node `0x12`.',
-            aiMarkdown: `## Forensic Step 1 / 4 · Root Frame Pushed\n\n> **Call Stack Depth:** \`1\` (\`countTree(0x12)\`)\n\n- Root node \`0x12\` has child \`0x4A\` and leaf pointer \`null\`.`
-          },
-          {
-            activeIdx: 2,
-            inlineVar: 'node=0x4A',
-            stack: ['countTree(0x12) · depth=1', 'countTree(0x4A) · depth=2'],
-            activeNode: '0x4A',
-            leaked: false,
-            badge: 'TRACING',
-            aiText: 'Frame 2: Recursively descends into `node.left` (`0x4A`).',
-            aiMarkdown: `## Forensic Step 2 / 4 · Recursive Left Descent\n\n> **Call Stack Depth:** \`2\` (\`countTree(0x4A)\`)\n\n- \`countTree(0x12)\` pauses at Line 12 waiting for \`L = countTree(0x4A)\` to return.`
-          },
-          {
-            activeIdx: 2,
-            inlineVar: 'node=null',
-            stack: ['countTree(0x4A) · depth=2', 'countTree(null) · depth=3'],
-            activeNode: '0x8F',
-            leaked: false,
-            badge: 'TRACING',
-            aiText: 'Frame 3: Leaf child `0x4A.left` is `null`, pushing `countTree(null)` onto the Call Stack.',
-            aiMarkdown: `## Forensic Step 3 / 4 · Null Child Frame\n\n> **Call Stack Depth:** \`3\` (\`countTree(null)\`)\n\n- Because there is no base case check at the top of \`countTree\`, execution proceeds directly to \`node.left\`.`
-          },
-          {
-            activeIdx: 4,
-            inlineVar: 'TypeError: null.left',
-            stack: ['countTree(0x4A) · depth=2', 'countTree(null) · CRASH'],
-            activeNode: '0x8F',
-            leaked: true,
-            badge: 'STACK CRASH',
-            aiText: 'Without `if (!node) return 0;`, `node.left` dereferences `null` and crashes the Call Stack.',
-            aiMarkdown: `## Forensic Step 4 / 4 · Null Pointer Dereference\n\n> **Crash:** \`TypeError: Cannot read properties of null (reading 'left')\`\n\n### Fix\n\`\`\`javascript\nif (!node) return 0;\n\`\`\``
-          }
-        ]
-      },
-      {
-        label: '3. Dangling Pointer',
-        dot: false,
-        hint: 'Click Drop -> NULL to clear freed slot reference',
-        file: 'ringBuffer.js',
-        lines: [
-          'function releaseSlot(slot) {',
-          '  freeHeap(slot.ptr);',
-          '  auditLog(slot.id);',
-          '  // slot.ptr still points to 0x8F',
-          '  return slot; // Use-after-free hazard',
-          '}'
-        ],
-        patchedLine: '  slot.ptr = null; return slot; // SAFE ✓',
-        steps: [
-          {
-            activeIdx: 0,
-            inlineVar: 'slot=0x4A',
-            stack: ['main() · buf=0x12', 'releaseSlot(0x4A)'],
-            activeNode: '0x4A',
-            leaked: false,
-            badge: 'TRACING',
-            aiText: '`releaseSlot(0x4A)` receives ring buffer slot `0x4A` holding payload pointer `0x8F`.',
-            aiMarkdown: `## Forensic Step 1 / 3 · Slot Ownership\n\n- \`slot (0x4A)\` holds \`ptr -> 0x8F\`.`
+            inlineVar: 'score = 75',
+            badge: 'STEP 1',
+            vars: [{ name: 'score', value: '75' }],
+            output: [],
+            note: 'Store the exam score `75` in a variable.',
           },
           {
             activeIdx: 1,
-            inlineVar: 'freeHeap(0x8F)',
-            stack: ['main() · buf=0x12', 'freeHeap(0x8F)'],
-            activeNode: '0x8F',
-            leaked: false,
-            badge: 'TRACING',
-            aiText: '`freeHeap(0x8F)` deallocates heap block `0x8F`, leaving `slot.ptr` pointing to freed memory.',
-            aiMarkdown: `## Forensic Step 2 / 3 · Heap Deallocation\n\n- Memory block \`0x8F\` is returned to the allocator, but \`slot.ptr\` was never cleared.`
+            inlineVar: '75 >= 60 is true',
+            badge: 'CHECKING',
+            vars: [{ name: 'score', value: '75' }],
+            output: [],
+            note: 'Check if `score >= 60`. Since `75` is at least `60`, the condition is true!',
           },
           {
-            activeIdx: 4,
-            inlineVar: 'slot.ptr=0x8F (FREED)',
-            stack: ['main() · buf=0x12', 'releaseSlot() · DANGLING'],
-            activeNode: '0x8F',
-            leaked: true,
-            badge: 'DANGLING REF',
-            aiText: '`freeHeap(slot.ptr)` deallocated `0x8F`, leaving `slot.ptr` dangling until explicitly set to `null`.',
-            aiMarkdown: `## Forensic Step 3 / 3 · Use-After-Free Hazard\n\n> **Vulnerability:** \`slot.ptr\` still holds stale address \`0x8F\`.\n\n### Fix\n\`\`\`javascript\nslot.ptr = null;\n\`\`\``
-          }
-        ]
-      }
+            activeIdx: 2,
+            inlineVar: 'Output: "PASS!"',
+            badge: 'DONE',
+            vars: [{ name: 'score', value: '75' }],
+            output: ['PASS!'],
+            note: 'Because the condition was true, line 3 runs and prints `"PASS!"`, skipping the `else` block.',
+          },
+        ],
+      },
     ];
 
     function renderLanding() {
-      const isSignedIn = !!(db.session && db.session.signedIn);
       const p = LANDING_PRESETS[state.landingPreset] || LANDING_PRESETS[0];
       const maxStepIdx = p.steps.length - 1;
       const curIdx = Math.max(0, Math.min(maxStepIdx, state.landingStep));
       const stepData = p.steps[curIdx];
-      const patched = state.landingPatched;
       const featuredCases = db.cases.filter(c => c.visibility === 'PUBLIC').slice(0, 4);
 
       return `
-        <div class="min-h-[1024px] relative flex flex-col z-10">
-          <header class="sticky top-0 z-30 border-b border-light-outline dark:border-dark-outline bg-light-surface-container dark:bg-dark-surface-container">
-            <div class="max-w-7xl mx-auto px-page-margin h-14 flex items-center justify-between gap-gutter-md">
-              <div class="flex items-center gap-gutter-lg">
-                <a href="#" onclick="event.preventDefault(); navigate('landing');" class="flex items-center gap-gutter-sm text-light-on-surface dark:text-dark-on-surface">
-                  <span class="w-8 h-8 rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary inline-flex items-center justify-center">
-                    <span class="material-symbols-outlined text-title-md" aria-hidden="true">bug_report</span>
-                  </span>
-                  <span data-design-text-token="title-md" class="font-title text-title-md tracking-tight">CodeArena</span>
-                </a>
-                <nav aria-label="Primary" class="hidden md:flex items-center gap-gutter-xs">
-                  <a href="#sandbox" onclick="event.preventDefault(); navigate('landing');" class="px-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface font-label text-label-lg">
-                    <span data-design-text-token="label-lg">Sandbox</span>
-                  </a>
-                  <a href="#cases" onclick="event.preventDefault(); navigate('cases');" class="px-gutter-md py-gutter-xs rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface font-label text-label-lg">
-                    <span data-design-text-token="label-lg">Train Solo</span>
-                  </a>
-                  <a href="#lessons-list" onclick="event.preventDefault(); navigate('lessons-list');" class="px-gutter-md py-gutter-xs rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface font-label text-label-lg">
-                    <span data-design-text-token="label-lg">Lessons</span>
-                  </a>
-                  <a href="#party" onclick="event.preventDefault(); if(!requireAuth('enter Party Battles')) return; navigate('party-hub');" class="px-gutter-md py-gutter-xs rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface font-label text-label-lg">
-                    <span data-design-text-token="label-lg">Party</span>
-                  </a>
-                  ${isSignedIn ? `
-                    <a href="#studio" onclick="event.preventDefault(); navigate('studio');" class="px-gutter-md py-gutter-xs rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface font-label text-label-lg">
-                      <span data-design-text-token="label-lg">Studio</span>
-                    </a>
-                  ` : ''}
-                </nav>
-              </div>
-
-              <div class="flex items-center gap-gutter-sm">
-                <a href="#cases" onclick="event.preventDefault(); navigate('cases');" class="hidden sm:inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-light-on-surface dark:text-dark-on-surface font-label text-label-sm">
-                  <span data-design-text-token="label-sm">Browse Cases</span>
-                </a>
-                ${isSignedIn ? `
-                  <button type="button" onclick="navigate('stats')" class="inline-flex items-center justify-center gap-gutter-sm px-gutter-md py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-lg transition-colors duration-state-change ease-state-change hover:opacity-90">
-                    <span class="font-mono text-mono-sm">${db.session.user.handle} · ${db.session.user.xp.toLocaleString()} XP</span>
-                  </button>
-                ` : `
-                  <button type="button" onclick="navigate('auth')" class="inline-flex items-center justify-center gap-gutter-sm px-gutter-md py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-lg transition-colors duration-state-change ease-state-change hover:opacity-90">
-                    <span class="material-symbols-outlined text-title-md" aria-hidden="true">login</span>
-                    <span data-design-text-token="label-lg">Login</span>
-                  </button>
-                `}
-              </div>
-            </div>
-          </header>
+        <div class="min-h-screen relative flex flex-col z-10">
+          ${renderAuthHeader('landing')}
 
           <main class="flex-1">
-            <!-- Hero & Instant Guest Sandbox -->
-            <section id="sandbox" class="max-w-7xl mx-auto px-page-margin pt-gutter-xl pb-section">
-              <div class="flex flex-col lg:flex-row lg:items-end justify-between gap-gutter-lg mb-gutter-lg">
+            <!-- Hero & Beginner Sandbox -->
+            <section id="sandbox" class="max-w-7xl mx-auto px-3 sm:px-page-margin pt-gutter-lg sm:pt-gutter-xl pb-section">
+              <div class="flex flex-col lg:flex-row lg:items-end justify-between gap-gutter-md mb-gutter-lg">
                 <div class="max-w-2xl flex flex-col gap-gutter-sm">
-                  <div class="inline-flex items-center gap-gutter-xs self-start px-gutter-sm py-gutter-xs rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-cyan-stack">
-                    <span class="material-symbols-outlined text-label-sm" aria-hidden="true">search</span>
-                    <span data-design-text-token="label-sm" class="font-mono text-mono-sm">CRIME SCENE DEBUGGER · ZERO LOGIN SANDBOX</span>
+                  <div class="inline-flex items-center gap-gutter-xs self-start px-gutter-sm py-gutter-xs rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-emerald-heap">
+                    <span class="material-symbols-outlined text-label-sm" aria-hidden="true">school</span>
+                    <span data-design-text-token="label-sm" class="font-mono text-mono-sm">BEGINNER-FRIENDLY · NO EXPERIENCE NEEDED</span>
                   </div>
                   <h1 data-design-text-token="display-lg" class="font-display text-display-lg-mobile lg:text-display-lg text-balance text-light-on-surface dark:text-dark-on-surface">
-                    See Inside Your Code. Crack Every Bug.
+                    Learn Coding Step by Step. Compete with Friends.
                   </h1>
                   <p data-design-text-token="body-md" class="text-body-md text-pretty text-light-on-surface-variant dark:text-dark-on-surface-variant max-w-prose">
-                    Step through live Call Stack frames, spot orphaned Heap leaks in Forensic Crimson, and drag broken pointers to patch runtime bugs in under 10 seconds.
+                    Start from zero with bite-sized lessons, watch what every line of code does live, and challenge friends in fun coding matches.
                   </p>
                 </div>
                 <div class="flex flex-wrap items-center gap-gutter-sm">
-                  <a href="#cases" onclick="event.preventDefault(); navigate('cases');" class="inline-flex items-center gap-gutter-sm px-gutter-md py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-lg">
+                  <a href="#lessons-list" onclick="event.preventDefault(); navigate('lessons-list');" class="inline-flex items-center gap-gutter-sm px-gutter-md py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-lg hover:opacity-90">
                     <span class="material-symbols-outlined text-title-md" aria-hidden="true">play_arrow</span>
-                    <span data-design-text-token="label-lg">Start Solo Training</span>
+                    <span data-design-text-token="label-lg">Start Lesson 1</span>
+                  </a>
+                  <a href="#cases" onclick="event.preventDefault(); navigate('cases');" class="inline-flex items-center gap-gutter-sm px-gutter-md py-gutter-sm rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-light-on-surface dark:text-dark-on-surface font-label text-label-lg hover:border-indigo-signal">
+                    <span data-design-text-token="label-lg">Try Practice Challenges</span>
                   </a>
                 </div>
               </div>
 
-              <!-- Preset Switcher Pill Bar -->
+              <!-- Preset Switcher -->
               <div class="flex flex-wrap items-center justify-between gap-gutter-sm mb-gutter-md">
-                <div class="flex flex-wrap items-center gap-gutter-xs" role="tablist" aria-label="Sandbox presets">
+                <div class="flex flex-wrap items-center gap-gutter-xs" role="tablist" aria-label="Beginner examples">
                   ${LANDING_PRESETS.map((pr, idx) => `
-                    <button type="button" role="tab" aria-selected="${state.landingPreset === idx}" onclick="state.landingPreset=${idx}; state.landingStep=${pr.steps.length - 1}; state.landingPatched=false; showToast(LANDING_PRESETS[${idx}].label); renderApp();" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full ${
+                    <button type="button" role="tab" aria-selected="${state.landingPreset === idx}" onclick="state.landingPreset=${idx}; state.landingStep=0; renderApp();" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full ${
                       state.landingPreset === idx
                         ? 'bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container border border-indigo-signal'
                         : 'bg-light-surface-container dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant border border-light-outline dark:border-dark-outline hover:text-light-on-surface dark:hover:text-dark-on-surface'
                     } font-label text-label-sm">
-                      ${pr.dot ? '<span class="w-2 h-2 rounded-full bg-crimson-leak" aria-hidden="true"></span>' : ''}
                       <span data-design-text-token="label-sm">${pr.label}</span>
                     </button>
                   `).join('')}
                 </div>
-                <div class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded bg-light-surface-container dark:bg-dark-surface-container border border-amber-ai text-amber-ai">
-                  <span class="material-symbols-outlined text-label-sm" aria-hidden="true">touch_app</span>
-                  <span data-design-text-token="label-sm" class="text-label-sm">${p.hint}</span>
-                </div>
+                <span class="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">${p.hint}</span>
               </div>
 
-              <!-- Embedded Interactive Mini-Workbench -->
+              <!-- Interactive Step-by-Step Sandbox -->
               <div class="rounded-md border border-light-outline dark:border-dark-outline bg-light-surface-container dark:bg-dark-surface-container overflow-hidden">
                 <div class="px-gutter-md py-gutter-sm border-b border-light-outline dark:border-dark-outline bg-light-surface-container-low dark:bg-dark-surface-container-low flex flex-wrap items-center justify-between gap-gutter-sm">
                   <div class="flex items-center gap-gutter-sm">
-                    <span class="font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface" data-design-text-token="mono-sm">${p.file}</span>
-                    <span class="px-gutter-sm py-gutter-xs rounded-sm ${patched ? 'bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container border border-emerald-heap' : stepData.leaked ? 'bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container border border-crimson-leak' : 'bg-light-surface-container-high dark:bg-dark-surface-container-high text-cyan-stack border border-cyan-stack'} font-mono text-mono-sm inline-flex items-center gap-gutter-xs">
-                      <span class="material-symbols-outlined text-label-sm" aria-hidden="true">${patched ? 'check_circle' : stepData.leaked ? 'warning' : 'play_circle'}</span>
-                      <span data-design-text-token="mono-sm">${patched ? 'PATCHED · 0 LEAKS' : stepData.badge}</span>
-                    </span>
+                    <span class="font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface">${p.file}</span>
+                    <span class="px-gutter-sm py-0.5 rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high text-emerald-heap border border-emerald-heap/40 font-mono text-mono-sm">${stepData.badge}</span>
                   </div>
-                  <div class="flex items-center gap-gutter-xs">
-                    <button type="button" aria-label="Reset" onclick="state.landingStep=0; state.landingPatched=false; showToast('Sandbox reset to Step 1'); renderApp();" class="w-8 h-8 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline inline-flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface">
+                  <div class="flex flex-wrap items-center gap-gutter-xs">
+                    <button type="button" aria-label="Restart example" onclick="state.landingStep=0; renderApp();" class="w-8 h-8 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline inline-flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface">
                       <span class="material-symbols-outlined text-title-md">replay</span>
                     </button>
-                    <button type="button" aria-label="Step Back" ${curIdx === 0 ? 'disabled' : ''} onclick="state.landingStep=Math.max(0, state.landingStep-1); renderApp();" class="w-8 h-8 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline inline-flex items-center justify-center ${curIdx === 0 ? 'opacity-40 cursor-not-allowed' : 'text-light-on-surface dark:text-dark-on-surface hover:border-indigo-signal'}">
+                    <button type="button" aria-label="Previous step" ${curIdx === 0 ? 'disabled' : ''} onclick="state.landingStep=Math.max(0, state.landingStep-1); renderApp();" class="w-8 h-8 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline inline-flex items-center justify-center ${curIdx === 0 ? 'opacity-40 cursor-not-allowed' : 'text-light-on-surface dark:text-dark-on-surface hover:border-indigo-signal'}">
                       <span class="material-symbols-outlined text-title-md">chevron_left</span>
                     </button>
                     <button type="button" ${curIdx >= maxStepIdx ? 'disabled' : ''} onclick="state.landingStep=Math.min(${maxStepIdx}, state.landingStep+1); renderApp();" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded ${curIdx >= maxStepIdx ? 'bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant opacity-50 cursor-not-allowed' : 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary'} font-label text-label-sm">
                       <span class="material-symbols-outlined text-title-md" aria-hidden="true">skip_next</span>
-                      <span data-design-text-token="label-sm">Step Forward</span>
+                      <span>Step Forward</span>
                     </button>
-                    <span data-design-text-token="mono-sm" class="font-mono text-mono-sm tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant px-gutter-sm">Step ${curIdx + 1} / ${p.steps.length}</span>
-                    <button type="button" onclick="state.landingAiModalOpen=true; renderModal();" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-amber-ai text-amber-ai font-label text-label-sm hover:opacity-90">
-                      <span class="material-symbols-outlined text-label-sm" aria-hidden="true">auto_awesome</span>
-                      <span data-design-text-token="label-sm">Explain Step (AI)</span>
-                    </button>
+                    <span class="font-mono text-mono-sm tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant px-2">Step ${curIdx + 1} / ${p.steps.length}</span>
                   </div>
                 </div>
 
                 <div class="grid grid-cols-1 lg:grid-cols-12">
                   <!-- Code Snippet -->
-                  <div class="lg:col-span-5 border-b lg:border-b-0 lg:border-r border-light-outline dark:border-dark-outline p-gutter-md font-mono text-mono-md bg-light-surface-container-low dark:bg-dark-surface-container-low">
+                  <div class="lg:col-span-6 border-b lg:border-b-0 lg:border-r border-light-outline dark:border-dark-outline p-gutter-md font-mono text-mono-md bg-light-surface-container-low dark:bg-dark-surface-container-low">
                     <div class="flex flex-col gap-gutter-xs">
                       ${p.lines.map((line, idx) => {
-                        const lineNum = 10 + idx;
+                        const lineNum = idx + 1;
                         const isActive = idx === stepData.activeIdx;
-                        const displayLine = (idx === 4 && patched) ? p.patchedLine : line;
                         if (isActive) {
                           return `
                             <div class="flex items-center justify-between gap-gutter-sm px-gutter-sm py-gutter-xs rounded-sm bg-light-primary-container dark:bg-dark-primary-container border-l-2 border-indigo-signal text-light-on-primary-container dark:text-dark-on-primary-container">
                               <div class="flex items-center gap-gutter-md min-w-0">
                                 <span class="w-5 text-right tabular-nums shrink-0">${lineNum}</span>
-                                <span class="truncate">${displayLine}</span>
+                                <span class="truncate">${escapeHtml(line)}</span>
                               </div>
-                              <span class="text-mono-sm text-cyan-stack shrink-0">${patched ? 'CLEAN' : stepData.inlineVar}</span>
+                              <span class="text-mono-sm text-cyan-stack shrink-0">${escapeHtml(stepData.inlineVar)}</span>
                             </div>
                           `;
                         }
                         return `
                           <div class="flex items-center gap-gutter-md px-gutter-sm py-gutter-xs text-light-on-surface-variant dark:text-dark-on-surface-variant">
                             <span class="w-5 text-right tabular-nums shrink-0">${lineNum}</span>
-                            <span class="truncate">${displayLine}</span>
+                            <span class="truncate">${escapeHtml(line)}</span>
                           </div>
                         `;
                       }).join('')}
                     </div>
 
-                    <div class="mt-gutter-md p-gutter-md rounded bg-light-surface-container dark:bg-dark-surface-container border border-amber-ai">
-                      <div class="flex items-center justify-between text-amber-ai mb-gutter-xs">
-                        <div class="flex items-center gap-gutter-xs">
-                          <span class="material-symbols-outlined text-label-sm" aria-hidden="true">auto_awesome</span>
-                          <span data-design-text-token="label-sm" class="font-label text-label-sm">AI Flow Insight · Step ${curIdx + 1}</span>
-                        </div>
-                        <button type="button" onclick="state.landingAiModalOpen=true; renderModal();" class="text-mono-sm underline hover:opacity-80">Full Breakdown</button>
+                    <div class="mt-gutter-md p-gutter-md rounded bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline">
+                      <div class="flex items-center gap-gutter-xs text-cyan-stack mb-1">
+                        <span class="material-symbols-outlined text-label-sm" aria-hidden="true">lightbulb</span>
+                        <span class="font-label text-label-sm">What's Happening (Step ${curIdx + 1})</span>
                       </div>
-                      <p data-design-text-token="body-sm" class="text-body-sm text-light-on-surface dark:text-dark-on-surface">
-                        ${patched ? 'Patched! Pointer reference unlinked cleanly, freeing `0x8F` from heap retention.' : stepData.aiText}
-                      </p>
+                      <p class="text-body-sm text-light-on-surface dark:text-dark-on-surface">${stepData.note}</p>
                     </div>
                   </div>
 
-                  <!-- Live Call Stack & Heap Graph -->
-                  <div class="lg:col-span-7 p-gutter-md flex flex-col gap-gutter-md bg-light-surface dark:bg-dark-surface">
-                    <div class="flex flex-wrap items-center gap-gutter-sm">
-                      <span data-design-text-token="label-sm" class="font-mono text-mono-sm text-cyan-stack uppercase">Call Stack:</span>
-                      <div class="px-gutter-sm py-gutter-xs rounded bg-light-surface-container dark:bg-dark-surface-container border border-cyan-stack font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface">
-                        ${stepData.stack[0]}
-                      </div>
-                      <span class="material-symbols-outlined text-light-on-surface-variant dark:text-dark-on-surface-variant text-label-sm" aria-hidden="true">arrow_forward</span>
-                      <div class="px-gutter-sm py-gutter-xs rounded bg-light-secondary-container dark:bg-dark-secondary-container border border-cyan-stack font-mono text-mono-sm text-light-on-secondary-container dark:text-dark-on-secondary-container">
-                        ${stepData.stack[1]}
-                      </div>
-                    </div>
-
-                    <div class="rounded border border-light-outline dark:border-dark-outline bg-light-surface-container-low dark:bg-dark-surface-container-low p-gutter-lg flex flex-col gap-gutter-md">
-                      <div class="flex items-center justify-between">
-                        <span data-design-text-token="label-sm" class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">HEAP MEMORY GRAPH · STEP ${curIdx + 1}/${p.steps.length}</span>
-                        <span data-design-text-token="label-sm" class="font-mono text-mono-sm ${patched || !stepData.leaked ? 'text-emerald-heap' : 'text-crimson-leak'}">${patched ? '2 Healthy · 0 Leaked' : stepData.leaked ? '2 Healthy · 1 Leaked' : '3 Healthy · Active: ' + stepData.activeNode}</span>
-                      </div>
-                      <div class="flex flex-wrap items-center justify-center gap-gutter-md py-gutter-md">
-                        <div class="rounded bg-light-surface-container dark:bg-dark-surface-container ${stepData.activeNode === '0x12' ? 'border-2 border-indigo-signal' : 'border border-emerald-heap'} px-gutter-md py-gutter-sm font-mono text-mono-sm">
-                          <div class="text-emerald-heap">Node 0x12 ${stepData.activeNode === '0x12' ? '← ptr' : ''}</div>
-                          <div class="text-light-on-surface dark:text-dark-on-surface">val: 10</div>
-                        </div>
-                        <span class="material-symbols-outlined text-emerald-heap" aria-hidden="true">east</span>
-                        <div class="rounded bg-light-surface-container dark:bg-dark-surface-container ${stepData.activeNode === '0x4A' ? 'border-2 border-indigo-signal' : 'border border-emerald-heap'} px-gutter-md py-gutter-sm font-mono text-mono-sm">
-                          <div class="text-emerald-heap">Node 0x4A ${stepData.activeNode === '0x4A' ? '← ptr' : ''}</div>
-                          <div class="text-light-on-surface dark:text-dark-on-surface">val: 20</div>
-                        </div>
-                        <div class="flex flex-col items-center gap-gutter-xs">
-                          <span class="font-mono text-mono-sm ${patched ? 'text-emerald-heap' : stepData.leaked ? 'text-crimson-leak' : 'text-cyan-stack'}">${patched ? 'next -> NULL' : stepData.leaked ? 'next (dangling)' : 'next -> 0x8F'}</span>
-                          <div class="w-16 border-t-2 ${patched ? 'border-emerald-heap' : stepData.leaked ? 'border-dashed border-crimson-leak' : 'border-cyan-stack'}"></div>
-                        </div>
-                        <div class="rounded ${patched ? 'bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline opacity-50' : stepData.leaked ? 'bg-light-error-container dark:bg-dark-error-container border border-crimson-leak text-light-on-error-container dark:text-dark-on-error-container' : stepData.activeNode === '0x8F' ? 'bg-light-surface-container dark:bg-dark-surface-container border-2 border-indigo-signal' : 'bg-light-surface-container dark:bg-dark-surface-container border border-emerald-heap'} px-gutter-md py-gutter-sm font-mono text-mono-sm">
-                          <div class="flex items-center gap-gutter-xs">
-                            ${stepData.leaked && !patched ? '<span class="material-symbols-outlined text-label-sm" aria-hidden="true">warning</span>' : ''}
-                            <span>${patched ? 'FREED 0x8F' : stepData.leaked ? 'LEAK 0x8F' : 'Node 0x8F' + (stepData.activeNode === '0x8F' ? ' ← ptr' : '')}</span>
+                  <!-- Live Variables & Output -->
+                  <div class="lg:col-span-6 p-gutter-md flex flex-col gap-gutter-md bg-light-surface dark:bg-dark-surface">
+                    <div class="rounded border border-light-outline dark:border-dark-outline bg-light-surface-container-low dark:bg-dark-surface-container-low p-gutter-md flex flex-col gap-gutter-sm">
+                      <span class="font-mono text-mono-sm text-cyan-stack uppercase">Variables (Labeled Boxes)</span>
+                      <div class="flex flex-wrap gap-gutter-sm">
+                        ${stepData.vars.map(v => `
+                          <div class="rounded bg-light-surface-container dark:bg-dark-surface-container border border-emerald-heap/50 px-gutter-md py-gutter-sm font-mono text-mono-sm">
+                            <div class="text-light-on-surface-variant dark:text-dark-on-surface-variant text-[11px]">${escapeHtml(v.name)}</div>
+                            <div class="text-emerald-heap font-semibold">${escapeHtml(v.value)}</div>
                           </div>
-                          <div>val: 30</div>
-                        </div>
-                        <div onclick="state.landingPatched=true; showToast('CASE CRACKED! Patched pointer -> NULL'); renderApp();" style="cursor:pointer;" class="rounded-full border-2 ${patched ? 'border-emerald-heap text-emerald-heap' : 'border-dashed border-amber-ai text-amber-ai'} px-gutter-md py-gutter-sm font-mono text-mono-sm">
-                          ${patched ? 'Patched: NULL ✓' : 'Drop -&gt; NULL'}
-                        </div>
+                        `).join('')}
                       </div>
+                    </div>
+
+                    <div class="rounded border border-light-outline dark:border-dark-outline bg-light-surface-container-low dark:bg-dark-surface-container-low p-gutter-md flex flex-col gap-gutter-sm flex-1">
+                      <span class="font-mono text-mono-sm text-emerald-heap uppercase">Program Output</span>
+                      ${stepData.output.length > 0 ? `
+                        <div class="rounded bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline px-gutter-md py-gutter-sm font-mono text-mono-md text-light-on-surface dark:text-dark-on-surface">
+                          ${stepData.output.map(o => `<div>&gt; ${escapeHtml(o)}</div>`).join('')}
+                        </div>
+                      ` : `
+                        <p class="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Nothing printed yet — press <strong>Step Forward</strong> to run the next line.</p>
+                      `}
                     </div>
                   </div>
                 </div>
               </div>
             </section>
 
-            <!-- Value Pillars Strip -->
-            <section class="max-w-7xl mx-auto px-page-margin pb-section">
-              <div class="grid grid-cols-1 sm:grid-cols-2 ${isSignedIn ? 'lg:grid-cols-4' : 'lg:grid-cols-3'} gap-gutter-md items-stretch">
-                <article onclick="openCaseInArena('case_tail_leak')" class="cursor-pointer h-full rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-lg flex flex-col gap-gutter-xs">
-                  <span class="material-symbols-outlined text-cyan-stack text-headline-md" aria-hidden="true">account_tree</span>
-                  <h2 data-design-text-token="title-md" class="font-title text-title-md">Visual Memory &amp; Drag-to-Fix</h2>
-                  <p data-design-text-token="body-sm" class="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Watch Call Stack frames and Heap pointers mutate step-by-step and patch leaks directly on canvas.</p>
+            <!-- 3 Simple Steps Strip -->
+            <section class="max-w-7xl mx-auto px-3 sm:px-page-margin pb-section">
+              <div class="grid grid-cols-1 md:grid-cols-3 gap-gutter-md items-stretch">
+                <article onclick="navigate('lessons-list')" class="cursor-pointer h-full rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline hover:border-indigo-signal p-gutter-lg flex flex-col gap-gutter-xs transition-colors">
+                  <span class="material-symbols-outlined text-cyan-stack text-headline-md" aria-hidden="true">menu_book</span>
+                  <h2 data-design-text-token="title-md" class="font-title text-title-md">1. Learn from Zero</h2>
+                  <p data-design-text-token="body-sm" class="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Start with printing your first message, then build up through variables, loops, lists, and functions.</p>
                 </article>
-                <article onclick="navigate('cases')" class="cursor-pointer h-full rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-lg flex flex-col gap-gutter-xs">
-                  <span class="material-symbols-outlined text-emerald-heap text-headline-md" aria-hidden="true">fitness_center</span>
-                  <h2 data-design-text-token="title-md" class="font-title text-title-md">Codewars-Style Solo Training</h2>
-                  <p data-design-text-token="body-sm" class="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Practice at your own pace with cloud auto-save, streaks, XP ranks, and unlocked community solutions.</p>
+                <article onclick="navigate('cases')" class="cursor-pointer h-full rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline hover:border-indigo-signal p-gutter-lg flex flex-col gap-gutter-xs transition-colors">
+                  <span class="material-symbols-outlined text-emerald-heap text-headline-md" aria-hidden="true">code</span>
+                  <h2 data-design-text-token="title-md" class="font-title text-title-md">2. Practice at Your Pace</h2>
+                  <p data-design-text-token="body-sm" class="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Fix bite-sized beginner challenges with instant test feedback and step-by-step variable tracking.</p>
                 </article>
-                ${isSignedIn ? `
-                  <article onclick="navigate('studio')" class="cursor-pointer h-full rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-lg flex flex-col gap-gutter-xs">
-                    <span class="material-symbols-outlined text-amber-ai text-headline-md" aria-hidden="true">edit_note</span>
-                    <h2 data-design-text-token="title-md" class="font-title text-title-md">Unified Creator Studio</h2>
-                    <p data-design-text-token="body-sm" class="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Author public or private debugging cases, verify memory graphs, and invite friends with one link.</p>
-                  </article>
-                ` : ''}
-                <article onclick="if(!requireAuth('join 1v1–5v5 Squad Battles')) return; navigate('party-hub');" class="cursor-pointer h-full rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-lg flex flex-col gap-gutter-xs">
+                <article onclick="if(!requireAuth('join Party Matches')) return; navigate('party-hub');" class="cursor-pointer h-full rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline hover:border-indigo-signal p-gutter-lg flex flex-col gap-gutter-xs transition-colors">
                   <span class="material-symbols-outlined text-purple-boss text-headline-md" aria-hidden="true">groups</span>
-                  <h2 data-design-text-token="title-md" class="font-title text-title-md">1v1–5v5 Squad Battles</h2>
-                  <p data-design-text-token="body-sm" class="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Squad up in Team Alpha vs Team Bravo debugging battles and race to patch live memory leaks.</p>
+                  <h2 data-design-text-token="title-md" class="font-title text-title-md">3. Compete with Friends</h2>
+                  <p data-design-text-token="body-sm" class="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Create a Party room, team up with friends, and race to solve beginner coding challenges together.</p>
                 </article>
               </div>
             </section>
 
-            <!-- Featured Public Cases -->
-            <section class="max-w-7xl mx-auto px-page-margin pb-section">
-              <div class="flex items-center justify-between mb-gutter-md">
-                <h2 data-design-text-token="headline-md" class="font-headline text-headline-md">Featured Crime Scene Cases</h2>
-                <div class="flex items-center gap-gutter-md">
-                  <a href="#lessons-list" onclick="event.preventDefault(); navigate('lessons-list');" class="text-label-lg font-label text-amber-ai hover:underline">Interactive Lessons</a>
-                  <a href="#cases" onclick="event.preventDefault(); navigate('cases');" class="text-label-lg font-label text-cyan-stack hover:underline">View all cases</a>
-                </div>
+            <!-- Starter Practice Challenges -->
+            <section class="max-w-7xl mx-auto px-3 sm:px-page-margin pb-section">
+              <div class="flex flex-wrap items-center justify-between gap-2 mb-gutter-md">
+                <h2 data-design-text-token="headline-md" class="font-headline text-headline-md">Starter Practice Challenges</h2>
+                <a href="#cases" onclick="event.preventDefault(); navigate('cases');" class="text-label-lg font-label text-cyan-stack hover:underline">See all challenges →</a>
               </div>
               <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-gutter-md items-stretch">
                 ${featuredCases.map(c => {
-                  const diffColor = c.difficulty === 'EASY' ? 'text-emerald-heap' : c.difficulty === 'MEDIUM' ? 'text-amber-ai' : c.difficulty === 'HARD' ? 'text-crimson-leak' : 'px-gutter-xs rounded-sm border border-purple-boss text-purple-boss';
+                  const diffColor = c.difficulty === 'EASY' ? 'text-emerald-heap' : c.difficulty === 'MEDIUM' ? 'text-amber-ai' : 'text-crimson-leak';
                   return `
                     <article class="h-full rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-lg flex flex-col justify-between gap-gutter-md">
                       <div class="flex flex-col gap-gutter-xs">
                         <div class="flex items-center justify-between">
                           <span class="font-mono text-mono-sm ${diffColor}">${c.difficulty} · +${c.xp} XP</span>
-                          <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">${c.solversCount.toLocaleString()} solved</span>
+                          <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">${(c.solversCount || 0).toLocaleString()} solved</span>
                         </div>
-                        <h3 data-design-text-token="title-md" class="font-title text-title-md">${c.title}</h3>
-                        <p data-design-text-token="body-sm" class="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">${c.tags.join(' · ')}</p>
+                        <h3 data-design-text-token="title-md" class="font-title text-title-md">${escapeHtml(c.title)}</h3>
+                        <p data-design-text-token="body-sm" class="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">${(c.tags || []).join(' · ')}</p>
                       </div>
-                      <a href="#arena" onclick="event.preventDefault(); openCaseInArena('${c.id}');" class="inline-flex items-center justify-center px-gutter-md py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm">Train Solo</a>
+                      <a href="#arena" onclick="event.preventDefault(); openCaseInArena('${c.id}');" class="inline-flex items-center justify-center px-gutter-md py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm">Try Challenge</a>
                     </article>
                   `;
                 }).join('')}
@@ -4818,17 +4960,16 @@
           </main>
 
           <footer class="border-t border-light-outline dark:border-dark-outline bg-light-surface-container dark:bg-dark-surface-container">
-            <div class="max-w-7xl mx-auto px-page-margin py-gutter-lg flex flex-wrap items-center justify-between gap-gutter-md">
+            <div class="max-w-7xl mx-auto px-3 sm:px-page-margin py-gutter-lg flex flex-wrap items-center justify-between gap-gutter-md">
               <div class="flex items-center gap-gutter-sm text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                <span class="px-gutter-sm py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-mono-sm text-emerald-heap">SDG 4 · Quality Education</span>
-                <span>Horizon 2026 · CodeArena</span>
+                <span class="font-title text-light-on-surface dark:text-dark-on-surface">CodeArena</span>
+                <span>· Learn coding step by step</span>
               </div>
-              <div class="flex flex-wrap items-center gap-gutter-lg text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                <a href="#lessons-list" onclick="event.preventDefault(); navigate('lessons-list');" class="hover:text-light-on-surface dark:hover:text-dark-on-surface">Lesson Tracks</a>
-                <a href="#trace" onclick="event.preventDefault(); navigate('shared-trace');" class="hover:text-light-on-surface dark:hover:text-dark-on-surface">Shared Trace</a>
-                <a href="#stats" onclick="event.preventDefault(); navigate('stats');" class="hover:text-light-on-surface dark:hover:text-dark-on-surface">Profile</a>
-                <a href="#settings" onclick="event.preventDefault(); navigate('settings');" class="hover:text-light-on-surface dark:hover:text-dark-on-surface">Settings</a>
-                <a href="#404" onclick="event.preventDefault(); navigate('system-404');" class="hover:text-light-on-surface dark:hover:text-dark-on-surface">404 / 403</a>
+              <div class="flex flex-wrap items-center gap-gutter-md text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                <a href="#lessons-list" onclick="event.preventDefault(); navigate('lessons-list');" class="hover:text-light-on-surface dark:hover:text-dark-on-surface">Lessons</a>
+                <a href="#cases" onclick="event.preventDefault(); navigate('cases');" class="hover:text-light-on-surface dark:hover:text-dark-on-surface">Practice</a>
+                <a href="#party-hub" onclick="event.preventDefault(); if(!requireAuth('join Party Matches')) return; navigate('party-hub');" class="hover:text-light-on-surface dark:hover:text-dark-on-surface">Party</a>
+                <a href="/docs" class="hover:text-light-on-surface dark:hover:text-dark-on-surface">Docs</a>
               </div>
             </div>
           </footer>
@@ -4912,6 +5053,33 @@
     // =========================================================================
     // 14. PAGE 3: TRAIN SOLO & CASES DIRECTORY
     // =========================================================================
+    function renderLazySentinel(storeKey, itemLabel = 'items') {
+      const st = window.caLazy && window.caLazy.stores ? window.caLazy.stores[storeKey] : null;
+      if (!st) return '';
+      const shown = st.items ? st.items.length : 0;
+      const total = st.total || shown;
+      if (!st.loading && !st.hasMore && shown === 0) return '';
+      return `
+        <div class="pt-gutter-md flex flex-col items-center gap-2">
+          ${st.loading ? `
+            <div class="w-full grid grid-cols-1 sm:grid-cols-2 gap-2.5 animate-pulse">
+              <div class="h-16 rounded-md bg-light-surface-container-high/80 dark:bg-dark-surface-container-high/80 border border-light-outline-variant dark:border-dark-outline-variant"></div>
+              <div class="h-16 rounded-md bg-light-surface-container-high/80 dark:bg-dark-surface-container-high/80 border border-light-outline-variant dark:border-dark-outline-variant"></div>
+            </div>
+          ` : ''}
+          <div class="flex flex-wrap items-center justify-center gap-3 font-mono text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            <span class="tabular-nums">Showing ${shown} of ${total} ${escapeHtml(itemLabel)}</span>
+            ${st.hasMore && !st.loading ? `
+              <button type="button" onclick="window.caLazy && window.caLazy.fetchPage('${storeKey}', { reset: false })" class="px-3 py-1 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-cyan-stack/60 text-cyan-stack hover:border-cyan-stack">
+                Load More
+              </button>
+            ` : ''}
+          </div>
+          ${st.hasMore && !st.loading ? `<div data-ca-sentinel="${storeKey}" class="h-2 w-full" aria-hidden="true"></div>` : ''}
+        </div>
+      `;
+    }
+
     function renderCases() {
       const isSignedIn = !!(db.session && db.session.signedIn);
       const user = db.session.user;
@@ -4955,30 +5123,24 @@
             <section aria-label="Solo Training Station" class="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-lg flex flex-col lg:flex-row lg:items-center justify-between gap-gutter-lg">
               <div class="flex flex-col gap-gutter-sm">
                 <div class="flex flex-wrap items-center gap-gutter-sm">
-                  <span class="px-gutter-sm py-gutter-xs rounded-sm bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-mono text-mono-sm">RECOMMENDED NEXT CASE</span>
-                  <span class="font-mono text-mono-sm text-amber-ai">${recCase.difficulty} · +${recCase.xp} XP</span>
-                  ${recCase.crimeScene ? `
-                    <span class="font-mono text-mono-sm text-cyan-stack inline-flex items-center gap-gutter-xs">
-                      <span class="material-symbols-outlined text-label-sm" aria-hidden="true">search</span>
-                      Crime Scene
-                    </span>
-                  ` : ''}
+                  <span class="px-gutter-sm py-gutter-xs rounded-sm bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-mono text-mono-sm">NEXT CHALLENGE</span>
+                  <span class="font-mono text-mono-sm text-emerald-heap">${recCase.difficulty} · +${recCase.xp} XP</span>
                 </div>
                 <h1 data-design-text-token="headline-lg" class="font-headline text-headline-lg text-light-on-surface dark:text-dark-on-surface">
-                  ${recCase.title}
+                  ${escapeHtml(recCase.title)}
                 </h1>
                 <p data-design-text-token="body-md" class="text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant max-w-prose">
-                  ${recCase.description}
+                  ${escapeHtml(recCase.description)}
                 </p>
                 <div class="flex flex-wrap items-center gap-gutter-sm pt-gutter-xs">
-                  <button type="button" onclick="openCaseOverview('${recCase.id}')" class="inline-flex items-center gap-gutter-sm px-gutter-md py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-lg hover:opacity-90">
-                    <span class="material-symbols-outlined text-title-md" aria-hidden="true">visibility</span>
-                    <span data-design-text-token="label-lg">Case Overview</span>
+                  <button type="button" onclick="openCaseInArena('${recCase.id}')" class="inline-flex items-center gap-gutter-sm px-gutter-md py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-lg hover:opacity-90">
+                    <span class="material-symbols-outlined text-title-md" aria-hidden="true">play_arrow</span>
+                    <span data-design-text-token="label-lg">Start Challenge</span>
                   </button>
 
-                  <button type="button" onclick="state.recommendedIndex++; showToast('Shuffled next recommended case'); renderApp();" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-light-on-surface dark:text-dark-on-surface font-label text-label-lg">
+                  <button type="button" onclick="state.recommendedIndex++; renderApp();" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-light-on-surface dark:text-dark-on-surface font-label text-label-lg">
                     <span class="material-symbols-outlined text-title-md" aria-hidden="true">shuffle</span>
-                    <span data-design-text-token="label-lg">Skip / Shuffle</span>
+                    <span data-design-text-token="label-lg">Try Another</span>
                   </button>
                   <button type="button" onclick="navigate('lessons-list')" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-cyan-stack text-cyan-stack font-label text-label-lg">
                     <span class="material-symbols-outlined text-title-md" aria-hidden="true">menu_book</span>
@@ -5040,17 +5202,17 @@
               <div class="grid grid-cols-1 md:grid-cols-12 gap-gutter-sm">
                 <div class="md:col-span-5 relative flex items-center">
                   <span class="material-symbols-outlined absolute left-3 text-light-on-surface-variant dark:text-dark-on-surface-variant text-title-md" aria-hidden="true">search</span>
-                  <input type="search" value="${state.casesSearch}" oninput="state.casesSearch=this.value; renderApp();" placeholder="Search by title, tag, or @handle" class="w-full rounded pl-10 pr-gutter-md py-gutter-sm bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-light-on-surface dark:text-dark-on-surface text-body-md placeholder:text-light-on-surface-variant dark:placeholder:text-dark-on-surface-variant" />
+                  <input id="cases-search-input" type="search" value="${escapeHtml(state.casesSearch)}" oninput="state.casesSearch=this.value; if(window.caLazy){ window.caLazy.debouncedReload('cases', 300); } else { renderApp(); }" placeholder="Search by title, tag, or @handle" class="w-full rounded pl-10 pr-gutter-md py-gutter-sm bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-light-on-surface dark:text-dark-on-surface text-body-md placeholder:text-light-on-surface-variant dark:placeholder:text-dark-on-surface-variant" />
                 </div>
                 <div class="md:col-span-7 flex flex-wrap items-center gap-gutter-sm">
-                  <select aria-label="Difficulty" onchange="state.casesDiffFilter=this.value; renderApp();" class="rounded px-gutter-md py-gutter-sm bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-body-sm">
+                  <select aria-label="Difficulty" onchange="state.casesDiffFilter=this.value; state.casesDifficulty=this.value; if(window.caLazy){ window.caLazy.fetchPage('cases', { reset: true }); } else { renderApp(); }" class="rounded px-gutter-md py-gutter-sm bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-body-sm">
                     <option value="All" ${state.casesDiffFilter==='All'?'selected':''}>Difficulty: All</option>
                     <option value="Easy" ${state.casesDiffFilter==='Easy'?'selected':''}>Easy</option>
                     <option value="Medium" ${state.casesDiffFilter==='Medium'?'selected':''}>Medium</option>
                     <option value="Hard" ${state.casesDiffFilter==='Hard'?'selected':''}>Hard</option>
                     <option value="Boss" ${state.casesDiffFilter==='Boss'?'selected':''}>Boss</option>
                   </select>
-                  <select aria-label="Status" onchange="state.casesStatusFilter=this.value; renderApp();" class="rounded px-gutter-md py-gutter-sm bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-body-sm">
+                  <select aria-label="Status" onchange="state.casesStatusFilter=this.value; state.casesStatus=this.value==='Solved'?'SOLVED':this.value==='Draft Saved'?'DRAFT':this.value==='Unsolved'?'UNSOLVED':'All'; if(window.caLazy){ window.caLazy.fetchPage('cases', { reset: true }); } else { renderApp(); }" class="rounded px-gutter-md py-gutter-sm bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-body-sm">
                     <option value="All" ${state.casesStatusFilter==='All'?'selected':''}>Status: All</option>
                     <option value="Unsolved" ${state.casesStatusFilter==='Unsolved'?'selected':''}>Unsolved</option>
                     <option value="Draft Saved" ${state.casesStatusFilter==='Draft Saved'?'selected':''}>Draft Saved</option>
@@ -5112,6 +5274,7 @@
                   `;
                 }).join('')}
               </div>
+              ${renderLazySentinel('cases', 'cases')}
             </section>
           </main>
         </div>
@@ -5293,79 +5456,52 @@
 
       return `
         <div class="min-h-screen lg:h-screen lg:overflow-hidden relative flex flex-col z-10">
-          <header class="shrink-0 z-30 border-b border-light-outline dark:border-dark-outline bg-light-surface-container dark:bg-dark-surface-container px-gutter-md h-14 flex items-center justify-between gap-gutter-md">
-            <div class="flex items-center gap-gutter-md min-w-0">
+          <header class="shrink-0 z-30 border-b border-light-outline dark:border-dark-outline bg-light-surface-container dark:bg-dark-surface-container px-3 sm:px-gutter-md py-2 min-h-14 flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
               ${isSolutionPreview ? `
-                <a href="#case-results" onclick="event.preventDefault(); returnToCaseResults();" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-cyan-stack text-cyan-stack hover:opacity-90 text-label-sm font-label shrink-0">
+                <a href="#case-results" onclick="event.preventDefault(); returnToCaseResults();" class="inline-flex items-center gap-1 px-2 py-1 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-cyan-stack text-cyan-stack hover:opacity-90 text-label-sm font-label shrink-0">
                   <span class="material-symbols-outlined text-title-md" aria-hidden="true">arrow_back</span>
-                  <span data-design-text-token="label-sm">Back to Results</span>
+                  <span class="hidden sm:inline">Results</span>
                 </a>
               ` : isPartyMode ? `
-                <a href="#party-lobby" onclick="event.preventDefault(); navigate('party-lobby');" class="inline-flex items-center gap-gutter-xs text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface text-label-sm shrink-0">
+                <a href="#party" onclick="event.preventDefault(); navigate('party-hub');" class="inline-flex items-center gap-1 text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface text-label-sm shrink-0">
                   <span class="material-symbols-outlined text-title-md" aria-hidden="true">arrow_back</span>
-                  <span data-design-text-token="label-sm">Party Room</span>
+                  <span class="hidden sm:inline">Party</span>
                 </a>
               ` : `
-                <a href="#case-overview" onclick="event.preventDefault(); openCaseOverview('${c.id}');" class="inline-flex items-center gap-gutter-xs text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface text-label-sm shrink-0">
+                <a href="#cases" onclick="event.preventDefault(); navigate('cases');" class="inline-flex items-center gap-1 text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface text-label-sm shrink-0">
                   <span class="material-symbols-outlined text-title-md" aria-hidden="true">arrow_back</span>
-                  <span data-design-text-token="label-sm">Case Overview</span>
+                  <span class="hidden sm:inline">Practice</span>
                 </a>
               `}
               <div class="h-4 w-px bg-light-outline dark:bg-dark-outline shrink-0" aria-hidden="true"></div>
-              <h1 data-design-text-token="title-md" class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface truncate">${c.title}</h1>
-              <span class="px-gutter-sm py-gutter-xs rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high font-mono text-mono-sm text-emerald-heap shrink-0">${c.difficulty}</span>
+              <h1 data-design-text-token="title-md" class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface truncate">${escapeHtml(c.title)}</h1>
+              <span class="hidden sm:inline-flex px-2 py-0.5 rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high font-mono text-[11px] text-emerald-heap shrink-0">${c.difficulty}</span>
               ${isSolutionPreview ? `
-                <span class="px-gutter-sm py-gutter-xs rounded-full bg-light-primary-container dark:bg-dark-primary-container border border-cyan-stack text-cyan-stack font-mono text-mono-sm shrink-0">Solution by ${escapeHtml(state.arenaSolutionPreview.author)}</span>
+                <span class="hidden md:inline-flex px-2 py-0.5 rounded-full bg-light-primary-container dark:bg-dark-primary-container border border-cyan-stack text-cyan-stack font-mono text-[11px] shrink-0">By ${escapeHtml(state.arenaSolutionPreview.author)}</span>
               ` : isPartyMode ? `
-                <span class="px-gutter-sm py-gutter-xs rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high border border-team-bravo text-team-bravo font-mono text-mono-sm shrink-0">${db.party.mode} Party Match · ${db.party.code}</span>
-                <div id="party-match-countdown" role="timer" aria-live="off" aria-label="Match countdown timer" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded border ${countdownTone} font-mono text-mono-sm tabular-nums shrink-0">
+                <div id="party-match-countdown" role="timer" aria-live="off" aria-label="Match countdown timer" class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded border ${countdownTone} font-mono text-mono-sm tabular-nums shrink-0">
                   <span class="material-symbols-outlined text-label-sm" aria-hidden="true">timer</span>
-                  <span class="hidden sm:inline opacity-80">Time Left:</span>
                   <strong id="party-match-countdown-value" class="font-semibold tracking-wider">${formatCountdownSeconds(remainingSec)}</strong>
                 </div>
-                <span class="hidden xl:inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-light-on-surface-variant dark:text-dark-on-surface-variant font-mono text-mono-sm shrink-0" title="Crime Scene interactive patch & AI helpers are disabled in Party Mode">
-                  <span class="material-symbols-outlined text-label-sm" aria-hidden="true">gavel</span>
-                  Competitive · Helpers Off
-                </span>
-              ` : `
-                <span class="px-gutter-sm py-gutter-xs rounded-full bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-mono text-mono-sm shrink-0">Solo Mode</span>
-                ${c.crimeScene ? `
-                  <span class="hidden xl:inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded-sm border border-cyan-stack text-cyan-stack font-mono text-mono-sm shrink-0">
-                    <span class="material-symbols-outlined text-label-sm" aria-hidden="true">search</span>
-                    Crime Scene Active
-                  </span>
-                ` : ''}
-              `}
+              ` : ''}
             </div>
 
-            <div class="flex items-center gap-gutter-sm">
-              <button type="button" title="Reset split pane proportions" onclick="state.arenaLeftWidthPct=28; state.arenaCodeRowPct=58; showToast('Reset pane layout'); renderApp();" class="hidden lg:inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface text-label-sm">
-                <span class="material-symbols-outlined text-label-sm" aria-hidden="true">view_agenda</span>
-                <span>Reset Layout</span>
-              </button>
-              <span data-design-text-token="label-sm" class="hidden sm:inline-flex items-center gap-gutter-xs text-label-sm text-emerald-heap">
-                <span class="material-symbols-outlined text-label-sm" aria-hidden="true">cloud_done</span>
-                Draft Saved ✓
-              </span>
-              <span class="inline-flex items-center gap-1 px-gutter-sm py-gutter-xs rounded border font-mono text-mono-sm ${getLangMeta(isPartyMode ? (db.party.language || 'javascript') : getCaseActiveLanguage(c)).color}">
+            <div class="flex flex-wrap items-center gap-2 shrink-0">
+              <span class="inline-flex items-center gap-1 px-2 py-1 rounded border font-mono text-[11px] ${getLangMeta(isPartyMode ? (db.party.language || 'javascript') : getCaseActiveLanguage(c)).color}">
                 <span>${getLangMeta(isPartyMode ? (db.party.language || 'javascript') : getCaseActiveLanguage(c)).label}</span>
               </span>
-              <button type="button" onclick="shareCurrentArenaTrace()" class="hidden md:inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-label-sm">
-                <span class="material-symbols-outlined text-label-sm" aria-hidden="true">share</span>
-                <span data-design-text-token="label-sm">Share Trace</span>
-              </button>
-              <button type="button" onclick="handleArenaRun()" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-label-sm font-label">
+              <button type="button" onclick="handleArenaRun()" class="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-label-sm font-label hover:border-indigo-signal">
                 <span class="material-symbols-outlined text-label-sm" aria-hidden="true">play_arrow</span>
-                <span data-design-text-token="label-sm">Run &amp; Visualize</span>
+                <span>Run</span>
               </button>
               ${isSolutionPreview ? `
-                <button type="button" onclick="returnToCaseResults()" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary text-label-sm font-label">
-                  <span class="material-symbols-outlined text-label-sm" aria-hidden="true">arrow_back</span>
-                  <span data-design-text-token="label-sm">Back to Results</span>
+                <button type="button" onclick="returnToCaseResults()" class="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary text-label-sm font-label">
+                  <span>Back to Results</span>
                 </button>
               ` : `
-                <button type="button" onclick="handleArenaSubmit()" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary text-label-sm font-label">
-                  <span data-design-text-token="label-sm">Submit Solution</span>
+                <button type="button" onclick="handleArenaSubmit()" class="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary text-label-sm font-label hover:opacity-90">
+                  <span>Submit</span>
                 </button>
               `}
             </div>
@@ -5438,39 +5574,42 @@
                     ${['All', 'Basic', 'Complex', 'Random'].map(suite => {
                       const cnt = suite === 'All' ? c.tests.length : c.tests.filter(t => t.suite === suite).length;
                       const active = state.arenaSuiteFilter === suite;
-                      return `<button type="button" onclick="state.arenaSuiteFilter='${suite}'; renderApp();" class="px-gutter-sm py-gutter-xs rounded-full ${active ? 'bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container' : 'bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant'} font-mono text-mono-sm">${suite} (${cnt})</button>`;
+                      const limits = c.suiteTimeLimits || { basic: 50, complex: 150, random: 100 };
+                      const limSuffix = suite !== 'All' ? ` · ≤${limits[suite.toLowerCase()] || 50}ms` : '';
+                      return `<button type="button" onclick="state.arenaSuiteFilter='${suite}'; renderApp();" class="px-gutter-sm py-gutter-xs rounded-full ${active ? 'bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container' : 'bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant'} font-mono text-mono-sm">${suite} (${cnt})${limSuffix}</button>`;
                     }).join('')}
                   </div>
 
                   ${visibleTests.map(t => {
                     const res = testResultsMap[t.id] || { passed: false, actualDisplay: 'Not executed', elapsedMs: 0.05, leaks: 1, error: true };
                     const testPassed = res.passed;
-                    const isTimeout = !testPassed && res.elapsedMs > t.timeLimitMs;
+                    const isTimeout = Boolean(res.timeLimitExceeded) || (!testPassed && res.elapsedMs > t.timeLimitMs);
                     const isVizTarget = state.vizSelectedTestId === t.id;
                     const isExpanded = !!state.expandedTestIds[t.id];
-                    const inType = inferDataTypeBadge(c, 'input', t.inputDisplay);
+                    const inType = Array.isArray(t.paramTypes) && t.paramTypes.length > 0 ? t.paramTypes.join(', ') : inferDataTypeBadge(c, 'input', t.inputDisplay);
                     const outType = inferDataTypeBadge(c, 'output', res.actualDisplay);
-                    const expType = inferDataTypeBadge(c, 'expected', t.expectedDisplay);
+                    const expType = (t.expectedType && t.expectedType !== 'unknown' && t.expectedType !== 'inferred') ? t.expectedType : inferDataTypeBadge(c, 'expected', t.expectedDisplay);
 
                     return `
                       <article class="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-low border ${isVizTarget ? 'border-indigo-signal' : testPassed ? 'border-emerald-heap/60' : isTimeout ? 'border-amber-ai' : 'border-crimson-leak/70'} p-gutter-sm flex flex-col gap-gutter-xs font-mono text-mono-sm">
                         <div class="flex items-center justify-between gap-gutter-xs">
                           <div class="flex items-center gap-gutter-xs min-w-0">
-                            <span class="font-title text-body-sm text-light-on-surface dark:text-dark-on-surface truncate" title="${t.name}">${t.name}</span>
+                            <span class="px-1.5 py-0.5 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high text-[10px] text-cyan-stack shrink-0">${t.suite}</span>
+                            <span class="font-title text-body-sm text-light-on-surface dark:text-dark-on-surface truncate" title="${escapeHtml(t.name)}">${escapeHtml(t.name)}</span>
                             ${testPassed ? `
                               <span class="inline-flex items-center gap-0.5 text-emerald-heap shrink-0 text-[11px]">
                                 <span class="material-symbols-outlined text-label-sm" aria-hidden="true">check_circle</span>
-                                SUCCESS
+                                PASS
                               </span>
                             ` : isTimeout ? `
-                              <span class="inline-flex items-center gap-0.5 text-amber-ai shrink-0 text-[11px]">
-                                <span class="material-symbols-outlined text-label-sm" aria-hidden="true">schedule</span>
-                                TIMEOUT
+                              <span class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-sm bg-amber-ai/15 border border-amber-ai/60 text-amber-ai shrink-0 text-[10px] font-semibold">
+                                <span class="material-symbols-outlined text-[12px]" aria-hidden="true">schedule</span>
+                                TIME_LIMIT_EXCEEDED
                               </span>
                             ` : `
                               <span class="inline-flex items-center gap-0.5 px-1 rounded-sm bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container shrink-0 text-[11px]">
                                 <span class="material-symbols-outlined text-label-sm" aria-hidden="true">error</span>
-                                ERROR
+                                FAIL
                               </span>
                             `}
                           </div>
@@ -5800,18 +5939,7 @@
                     `).join('')}
                   </div>
                   <div class="flex items-center gap-2">
-                    <span class="font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">${escapeHtml(state.arenaCompilerLabel || 'Real AST Stepper')}</span>
-                    ${isPartyMode ? `
-                      <span class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline text-light-on-surface-variant dark:text-dark-on-surface-variant font-mono text-[11px]">
-                        <span class="material-symbols-outlined text-label-sm" aria-hidden="true">lock</span>
-                        <span>AI Helper Disabled</span>
-                      </span>
-                    ` : `
-                      <button type="button" onclick="openAiStepExplanationModal()" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-amber-ai text-amber-ai font-label text-label-sm hover:opacity-90">
-                        <span class="material-symbols-outlined text-label-sm" aria-hidden="true">auto_awesome</span>
-                        <span>Explain This Step</span>
-                      </button>
-                    `}
+                    <span class="font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">${escapeHtml(state.arenaCompilerLabel || 'Step-by-Step Runner')}</span>
                   </div>
                 </div>
 
@@ -6019,9 +6147,112 @@
     // =========================================================================
     // 15C. PARTY MATCH RESULTS & LEADERBOARD PAGE (Win & Timeout Loss Flows)
     // =========================================================================
+    function buildPartyResultsFromLiveApi(party, activeCase, cachedLocal) {
+      const alphaRaw = Array.isArray(party.alpha) ? party.alpha : [];
+      const bravoRaw = Array.isArray(party.bravo) ? party.bravo : [];
+      const allMembers = [...alphaRaw, ...bravoRaw];
+      const defaultTotalTests =
+        (activeCase && Array.isArray(activeCase.tests) && activeCase.tests.length) ||
+        (activeCase && activeCase.testCount) ||
+        (cachedLocal && cachedLocal.totalTests) ||
+        11;
+
+      const sorted = [...allMembers].sort((a, b) => {
+        const aDone = a.status === 'SOLVED' ? 2 : a.status === 'TIMED_OUT' ? 1 : 0;
+        const bDone = b.status === 'SOLVED' ? 2 : b.status === 'TIMED_OUT' ? 1 : 0;
+        if (bDone !== aDone) return bDone - aDone;
+        if ((b.score || 0) !== (a.score || 0)) return (b.score || 0) - (a.score || 0);
+        return (a.solveTimeSec ?? 99999) - (b.solveTimeSec ?? 99999);
+      });
+
+      const leaderboard = sorted.map((m, idx) => {
+        const rawStatus = String(m.status || 'IN_PROGRESS').toUpperCase();
+        const isPending = rawStatus === 'IN_PROGRESS' || rawStatus === 'WAITING';
+        return {
+          rank: idx + 1,
+          handle: m.handle || '@player',
+          isYou: Boolean(m.isYou || (db.session?.user?.handle && m.handle === db.session.user.handle)),
+          team: m.team === 'BRAVO' ? 'BRAVO' : 'ALPHA',
+          status: rawStatus === 'TIMED_OUT' ? 'TIMED OUT' : rawStatus,
+          isPending,
+          testsPassed: Number(m.passedTests || 0),
+          totalTests: Number(m.totalTests || defaultTotalTests),
+          solveTimeSec: Number(m.solveTimeSec || 0),
+          score: Number(m.score || 0),
+          eloDelta: Number(m.eloDelta || 0),
+          runtimeMs: Number(m.runtimeMs || 0),
+        };
+      });
+
+      const alphaSolved = alphaRaw.filter((m) => m.status === 'SOLVED').length;
+      const bravoSolved = bravoRaw.filter((m) => m.status === 'SOLVED').length;
+      const alphaScore = alphaRaw.reduce((s, m) => s + Number(m.score || 0), 0);
+      const bravoScore = bravoRaw.reduce((s, m) => s + Number(m.score || 0), 0);
+      const winnerTeam =
+        party.winnerTeam === 'ALPHA' || party.winnerTeam === 'BRAVO'
+          ? party.winnerTeam
+          : alphaScore >= bravoScore
+          ? 'ALPHA'
+          : 'BRAVO';
+
+      const meRow = leaderboard.find((r) => r.isYou) || leaderboard[0] || {
+        rank: 1,
+        team: 'ALPHA',
+        status: 'IN_PROGRESS',
+        isPending: true,
+        testsPassed: 0,
+        totalTests: defaultTotalTests,
+        solveTimeSec: 0,
+        score: 0,
+        eloDelta: 0,
+        runtimeMs: 0,
+      };
+      const isWin = meRow.status === 'SOLVED' || (party.status === 'FINISHED' && meRow.team === winnerTeam);
+      const userRating = db.session?.user?.rating ?? 1400;
+      const sameRoomCache = cachedLocal && cachedLocal.roomCode === party.code ? cachedLocal : null;
+
+      return {
+        outcome: isWin ? 'WIN' : 'LOSS',
+        statusLabel: party.status === 'FINISHED' ? (isWin ? 'MATCH VICTORY' : 'MATCH DEFEAT') : 'MATCH IN PROGRESS',
+        mode: party.mode || '1v1',
+        roomCode: party.code || 'CA-PARTY',
+        submittedAt: party.startedAt ? new Date(party.startedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Live',
+        caseId: party.caseId || activeCase?.id || '',
+        caseTitle: activeCase?.title || sameRoomCache?.caseTitle || 'Party Challenge',
+        caseDifficulty: activeCase?.difficulty || sameRoomCache?.caseDifficulty || 'MEDIUM',
+        winnerTeam,
+        myTeam: meRow.team,
+        myRank: meRow.rank,
+        totalPlayers: leaderboard.length,
+        alphaSolved,
+        alphaCount: alphaRaw.length,
+        alphaScore,
+        bravoSolved,
+        bravoCount: bravoRaw.length,
+        bravoScore,
+        passedTests: meRow.testsPassed,
+        totalTests: meRow.totalTests,
+        elapsedSec: meRow.solveTimeSec || sameRoomCache?.elapsedSec || 0,
+        totalMs: meRow.runtimeMs ? Number(meRow.runtimeMs).toFixed(2) : (sameRoomCache?.totalMs || '0.00'),
+        eloDelta: meRow.eloDelta,
+        eloBefore: userRating - meRow.eloDelta,
+        eloAfter: userRating,
+        xpEarned: sameRoomCache?.xpEarned ?? (isWin ? (activeCase?.xp || 100) : 0),
+        leaderboard,
+      };
+    }
+
     function renderPartyResults() {
-      const c = getActiveCase();
-      const res = state.lastPartyMatchResult || buildPartyMatchResult('WIN', c, state.arenaTestResults || runCaseTestSuite(c, c.draftCode), 0.14);
+      const partyCase = (db.party && db.party.caseId ? db.cases.find((x) => x.id === db.party.caseId) : null) || getActiveCase();
+      const hasLiveParty = Boolean(
+        db.party &&
+        db.party.code &&
+        ((Array.isArray(db.party.alpha) && db.party.alpha.length > 0) ||
+          (Array.isArray(db.party.bravo) && db.party.bravo.length > 0))
+      );
+      const res = hasLiveParty
+        ? buildPartyResultsFromLiveApi(db.party, partyCase, state.lastPartyMatchResult)
+        : (state.lastPartyMatchResult || buildPartyMatchResult('WIN', partyCase, state.arenaTestResults || runCaseTestSuite(partyCase, partyCase.draftCode), 0.14));
       const isWin = res.outcome === 'WIN';
       const user = db.session.user;
 
@@ -6127,7 +6358,19 @@
                   <span class="material-symbols-outlined text-amber-ai">leaderboard</span>
                   <h2 class="font-headline text-headline-md">Match Leaderboard &amp; Player Rankings</h2>
                 </div>
-                <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">${res.totalPlayers} Competitors · Ranked by Score &amp; Speed</span>
+                <div class="flex items-center gap-2.5">
+                  <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">${res.totalPlayers} Competitors · Ranked by Score &amp; Speed</span>
+                  <button
+                    type="button"
+                    onclick="refreshPartyResults()"
+                    ${state.partyResultsRefreshing ? 'disabled' : ''}
+                    title="Refresh live player results"
+                    aria-label="Refresh party results"
+                    class="w-8 h-8 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline hover:border-cyan-stack text-cyan-stack inline-flex items-center justify-center disabled:opacity-60"
+                  >
+                    <span class="material-symbols-outlined text-[18px] ${state.partyResultsRefreshing ? 'animate-spin' : ''}" aria-hidden="true">refresh</span>
+                  </button>
+                </div>
               </div>
 
               <div class="overflow-x-auto">
@@ -6145,7 +6388,9 @@
                     </tr>
                   </thead>
                   <tbody class="divide-y divide-light-outline-variant dark:divide-dark-outline-variant tabular-nums">
-                    ${(res.leaderboard || []).map(row => `
+                    ${(res.leaderboard || []).map(row => {
+                      const isPending = Boolean(row.isPending || row.status === 'IN_PROGRESS' || row.status === 'WAITING');
+                      return `
                       <tr class="${row.isYou ? 'bg-light-primary-container/35 dark:bg-dark-primary-container/35 font-semibold' : 'hover:bg-light-surface-container-low/60 dark:hover:bg-dark-surface-container-low/60'}">
                         <td class="px-gutter-md py-gutter-sm">
                           <span class="inline-flex items-center justify-center w-7 h-7 rounded-full ${row.rank === 1 ? 'bg-amber-ai/20 text-amber-ai border border-amber-ai/60' : 'bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface'}">#${row.rank}</span>
@@ -6160,14 +6405,31 @@
                           <span class="${row.team === 'ALPHA' ? 'text-team-alpha' : 'text-team-bravo'}">Team ${row.team === 'ALPHA' ? 'Alpha' : 'Bravo'}</span>
                         </td>
                         <td class="px-gutter-md py-gutter-sm">
-                          <span class="px-2 py-0.5 rounded-sm text-[11px] ${row.status === 'SOLVED' ? 'bg-emerald-heap/15 text-emerald-heap border border-emerald-heap/40' : row.status === 'TIMED OUT' ? 'bg-crimson-leak/15 text-crimson-leak border border-crimson-leak/40' : 'bg-amber-ai/15 text-amber-ai border border-amber-ai/40'}">${escapeHtml(row.status)}</span>
+                          <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-sm text-[11px] ${row.status === 'SOLVED' ? 'bg-emerald-heap/15 text-emerald-heap border border-emerald-heap/40' : row.status === 'TIMED OUT' ? 'bg-crimson-leak/15 text-crimson-leak border border-crimson-leak/40' : 'bg-amber-ai/15 text-amber-ai border border-amber-ai/40'}">
+                            ${isPending ? '<span class="w-1.5 h-1.5 rounded-full bg-amber-ai animate-pulse" aria-hidden="true"></span>' : ''}
+                            <span>${escapeHtml(row.status)}</span>
+                          </span>
                         </td>
-                        <td class="px-gutter-md py-gutter-sm">${row.testsPassed}/${row.totalTests}</td>
-                        <td class="px-gutter-md py-gutter-sm">${formatCountdownSeconds(row.solveTimeSec)}</td>
-                        <td class="px-gutter-md py-gutter-sm text-cyan-stack">${row.score.toLocaleString()}</td>
-                        <td class="px-gutter-md py-gutter-sm text-right ${row.eloDelta >= 0 ? 'text-emerald-heap' : 'text-crimson-leak'}">${row.eloDelta >= 0 ? '+' + row.eloDelta : row.eloDelta} ELO</td>
+                        <td class="px-gutter-md py-gutter-sm">
+                          ${isPending ? `
+                            <span class="inline-flex items-center gap-1 text-amber-ai" title="In progress">
+                              <span class="inline-block w-3.5 h-3.5 rounded-full border-2 border-amber-ai/30 border-t-amber-ai animate-spin" aria-hidden="true"></span>
+                              <span class="text-light-on-surface-variant dark:text-dark-on-surface-variant">/${row.totalTests}</span>
+                            </span>
+                          ` : `${row.testsPassed}/${row.totalTests}`}
+                        </td>
+                        <td class="px-gutter-md py-gutter-sm">
+                          ${isPending ? '<span class="inline-block w-12 h-3 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high animate-pulse align-middle" title="In progress"></span>' : formatCountdownSeconds(row.solveTimeSec)}
+                        </td>
+                        <td class="px-gutter-md py-gutter-sm text-cyan-stack">
+                          ${isPending ? '<span class="inline-block w-14 h-3 rounded bg-cyan-stack/20 animate-pulse align-middle" title="In progress"></span>' : row.score.toLocaleString()}
+                        </td>
+                        <td class="px-gutter-md py-gutter-sm text-right ${isPending ? 'text-light-on-surface-variant dark:text-dark-on-surface-variant' : row.eloDelta >= 0 ? 'text-emerald-heap' : 'text-crimson-leak'}">
+                          ${isPending ? '<span class="inline-flex items-center justify-end gap-1"><span class="inline-block w-10 h-3 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high animate-pulse"></span><span>ELO</span></span>' : `${row.eloDelta >= 0 ? '+' + row.eloDelta : row.eloDelta} ELO`}
+                        </td>
                       </tr>
-                    `).join('')}
+                    `;
+                    }).join('')}
                   </tbody>
                 </table>
               </div>
@@ -6179,8 +6441,9 @@
                 ← Back to Party Hub
               </button>
               <div class="flex flex-wrap items-center gap-gutter-sm">
-                <button type="button" onclick="openCaseInArena('${res.caseId}', { mode: 'solo' })" class="px-gutter-md py-gutter-sm rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-cyan-stack text-cyan-stack font-label text-label-sm">
-                  Practice Case Solo
+                <button type="button" onclick="openCaseOverview('${res.caseId}')" class="inline-flex items-center gap-1.5 px-gutter-md py-gutter-sm rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-cyan-stack text-cyan-stack font-label text-label-sm hover:opacity-90">
+                  <span class="material-symbols-outlined text-label-sm" aria-hidden="true">visibility</span>
+                  <span>View Case Overview</span>
                 </button>
                 <button type="button" onclick="navigate('party-lobby')" class="px-gutter-lg py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm">
                   Return to Party Room
@@ -6256,15 +6519,15 @@
                 }).join('')}
               </div>
 
-              <div class="rounded bg-light-surface-container dark:bg-dark-surface-container border border-amber-ai p-gutter-md flex flex-col gap-gutter-xs">
+              <div class="rounded bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-md flex flex-col gap-gutter-xs">
                 <div class="flex items-center justify-between">
-                  <span class="inline-flex items-center gap-gutter-xs text-amber-ai font-label text-label-sm">
-                    <span class="material-symbols-outlined text-label-sm" aria-hidden="true">auto_awesome</span>
-                    AI Step Explanation · Step ${stepIdx + 1}
+                  <span class="inline-flex items-center gap-gutter-xs text-cyan-stack font-label text-label-sm">
+                    <span class="material-symbols-outlined text-label-sm" aria-hidden="true">info</span>
+                    Step Summary · Step ${stepIdx + 1}
                   </span>
-                  <button type="button" onclick="navigate('landing')" class="text-label-sm text-cyan-stack hover:underline">Fork in Sandbox</button>
+                  <button type="button" onclick="navigate('landing')" class="text-label-sm text-cyan-stack hover:underline">Try in Sandbox</button>
                 </div>
-                <p class="text-body-sm text-light-on-surface dark:text-dark-on-surface">${snap.aiInsight}</p>
+                <p class="text-body-sm text-light-on-surface dark:text-dark-on-surface">${snap.aiInsight || 'Watching each line execute step-by-step.'}</p>
               </div>
             </section>
 
@@ -6349,12 +6612,14 @@
         : [];
 
       if (sub === 'overview') {
-        const totalCases = myStudioCases.length;
-        const pubCases = myStudioCases.filter(c => c.visibility === 'PUBLIC').length;
-        const privCases = totalCases - pubCases;
-        const totalTests = myStudioCases.reduce((acc, c) => acc + (c.tests ? c.tests.length : 0), 0);
-        const totalLessons = myStudioLessons.length;
-        const totalModules = myStudioLessons.reduce((acc, l) => acc + (l.modules ? l.modules.length : 0), 0);
+        const overviewCases = (state.studioOverviewCases || myStudioCases).slice(0, 10);
+        const overviewLessons = (state.studioOverviewLessons || myStudioLessons).slice(0, 10);
+        const totalCases = state.studioOverviewCasesTotal || myStudioCases.length;
+        const pubCases = overviewCases.filter(c => c.visibility === 'PUBLIC').length;
+        const privCases = Math.max(0, overviewCases.length - pubCases);
+        const totalTests = overviewCases.reduce((acc, c) => acc + (c.tests ? c.tests.length : 3), 0);
+        const totalLessons = state.studioOverviewLessonsTotal || myStudioLessons.length;
+        const totalModules = overviewLessons.reduce((acc, l) => acc + (l.modules ? l.modules.length : 0), 0);
 
         bodyHtml = `
           <main class="flex-1 max-w-7xl w-full mx-auto px-page-margin py-gutter-lg flex flex-col gap-gutter-lg">
@@ -6430,12 +6695,12 @@
                   </div>
                 </div>
                 <div class="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
-                  ${myStudioCases.length === 0 ? `
+                  ${overviewCases.length === 0 ? `
                     <div class="px-gutter-lg py-gutter-xl text-center flex flex-col items-center gap-2 text-light-on-surface-variant dark:text-dark-on-surface-variant">
                       <span class="font-mono text-mono-sm">You haven't created any cases yet.</span>
                       <button type="button" onclick="openStudioNewCaseForm()" class="px-gutter-md py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm">Create Your First Case</button>
                     </div>
-                  ` : myStudioCases.slice(0, 5).map(c => `
+                  ` : overviewCases.slice(0, 10).map(c => `
                     <div class="px-gutter-lg py-gutter-sm flex items-center justify-between gap-gutter-sm hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low">
                       <div class="min-w-0">
                         <div class="flex items-center gap-gutter-xs">
@@ -6467,12 +6732,12 @@
                   </div>
                 </div>
                 <div class="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
-                  ${myStudioLessons.length === 0 ? `
+                  ${overviewLessons.length === 0 ? `
                     <div class="px-gutter-lg py-gutter-xl text-center flex flex-col items-center gap-2 text-light-on-surface-variant dark:text-dark-on-surface-variant">
                       <span class="font-mono text-mono-sm">You haven't created any lessons yet.</span>
                       <button type="button" onclick="openStudioNewLessonForm()" class="px-gutter-md py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm">Create Your First Lesson</button>
                     </div>
-                  ` : myStudioLessons.slice(0, 5).map(l => `
+                  ` : overviewLessons.slice(0, 10).map(l => `
                     <div class="px-gutter-lg py-gutter-sm flex items-center justify-between gap-gutter-sm hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low">
                       <div class="min-w-0">
                         <div class="flex items-center gap-gutter-xs">
@@ -6532,7 +6797,7 @@
                   { id: 'PRIVATE', label: `Private (${db.cases.filter(c => c.visibility === 'PRIVATE').length})` },
                   { id: 'CRIME_SCENE', label: 'Crime Scene' }
                 ].map(t => `
-                  <button type="button" onclick="state.studioCaseVisFilter='${t.id}'; renderApp();" class="px-gutter-md py-gutter-xs rounded font-mono text-mono-sm transition-colors ${
+                  <button type="button" onclick="state.studioCaseVisFilter='${t.id}'; if(window.caLazy){ window.caLazy.fetchPage('studioCases', { reset: true }); } else { renderApp(); }" class="px-gutter-md py-gutter-xs rounded font-mono text-mono-sm transition-colors ${
                     state.studioCaseVisFilter === t.id
                       ? 'bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container border border-indigo-signal/50'
                       : 'bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface'
@@ -6543,16 +6808,16 @@
               <div class="flex flex-wrap items-center gap-gutter-xs">
                 <div class="relative flex-1 sm:flex-initial">
                   <span class="material-symbols-outlined absolute left-2.5 top-1/2 -translate-y-1/2 text-title-md text-light-on-surface-variant dark:text-dark-on-surface-variant">search</span>
-                  <input type="search" value="${escapeHtml(state.studioSearch)}" oninput="state.studioSearch=this.value; renderApp();" placeholder="Search title, slug, tag..." class="w-full sm:w-56 pl-8 pr-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-body-sm" />
+                  <input type="search" value="${escapeHtml(state.studioSearch)}" oninput="state.studioSearch=this.value; if(window.caLazy){ window.caLazy.debouncedReload('studioCases', 300); } else { renderApp(); }" placeholder="Search title, slug, tag..." class="w-full sm:w-56 pl-8 pr-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-body-sm" />
                 </div>
-                <select onchange="state.studioCaseDiffFilter=this.value; renderApp();" class="rounded px-gutter-sm py-gutter-xs bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-mono-sm">
+                <select onchange="state.studioCaseDiffFilter=this.value; if(window.caLazy){ window.caLazy.fetchPage('studioCases', { reset: true }); } else { renderApp(); }" class="rounded px-gutter-sm py-gutter-xs bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-mono-sm">
                   <option value="All" ${state.studioCaseDiffFilter==='All'?'selected':''}>Diff: All</option>
                   <option value="EASY" ${state.studioCaseDiffFilter==='EASY'?'selected':''}>EASY</option>
                   <option value="MEDIUM" ${state.studioCaseDiffFilter==='MEDIUM'?'selected':''}>MEDIUM</option>
                   <option value="HARD" ${state.studioCaseDiffFilter==='HARD'?'selected':''}>HARD</option>
                   <option value="BOSS" ${state.studioCaseDiffFilter==='BOSS'?'selected':''}>BOSS</option>
                 </select>
-                <select onchange="state.studioCaseSort=this.value; renderApp();" class="rounded px-gutter-sm py-gutter-xs bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-mono-sm">
+                <select onchange="state.studioCaseSort=this.value; if(window.caLazy){ window.caLazy.fetchPage('studioCases', { reset: true }); } else { renderApp(); }" class="rounded px-gutter-sm py-gutter-xs bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-mono-sm">
                   <option value="Newest" ${state.studioCaseSort==='Newest'?'selected':''}>Sort: Newest</option>
                   <option value="Most Solvers" ${state.studioCaseSort==='Most Solvers'?'selected':''}>Most Solvers</option>
                   <option value="XP High-Low" ${state.studioCaseSort==='XP High-Low'?'selected':''}>XP High-Low</option>
@@ -6625,6 +6890,7 @@
                 </table>
               </div>
             </div>
+            ${renderLazySentinel('studioCases', 'cases')}
           </main>
         `;
       } else if (sub === 'case-form') {
@@ -6633,32 +6899,76 @@
           openStudioNewCaseForm();
           return '';
         }
+        if (!d.suiteTimeLimits) {
+          d.suiteTimeLimits = { basic: 50, complex: 150, random: 100 };
+        }
+        if (typeof d.testGeneratorCode !== 'string') {
+          d.testGeneratorCode = window.CodeArenaTestKit
+            ? window.CodeArenaTestKit.buildTemplateGenerator('math')
+            : '';
+        }
+        const limits = d.suiteTimeLimits;
         const isEdit = state.studioCaseFormMode === 'edit';
-        const visibleTests = (d.tests || []).filter(t => state.studioCaseTestSuiteFilter === 'All' || t.suite === state.studioCaseTestSuiteFilter);
+        const valRes = state.studioTestValidation;
+        const dryRes = state.studioTestDryRun;
+        const previewTests = (dryRes && Array.isArray(dryRes.resolvedTests) && dryRes.resolvedTests.length > 0)
+          ? dryRes.resolvedTests
+          : (valRes && Array.isArray(valRes.generatedTests) && valRes.generatedTests.length > 0)
+          ? valRes.generatedTests
+          : (d.tests || []);
+        const dryMap = new Map(((dryRes && dryRes.results) || []).map((r) => [r.id, r]));
+        const visiblePreviewTests = previewTests.filter(
+          (t) => state.studioTestPreviewSuite === 'All' || t.suite === state.studioTestPreviewSuite
+        );
+        const basicCnt = previewTests.filter((t) => t.suite === 'Basic').length;
+        const complexCnt = previewTests.filter((t) => t.suite === 'Complex').length;
+        const randomCnt = previewTests.filter((t) => t.suite === 'Random').length;
+        const genLinesCount = Math.max(1, (d.testGeneratorCode || '').split('\n').length);
 
         bodyHtml = `
-          <main class="flex-1 max-w-6xl w-full mx-auto px-page-margin py-gutter-lg flex flex-col gap-gutter-lg">
-            <div class="flex flex-wrap items-center justify-between gap-gutter-sm pb-gutter-md border-b border-light-outline dark:border-dark-outline">
-              <div class="flex items-center gap-gutter-sm">
-                <button type="button" onclick="setStudioSubPage('cases-list')" class="inline-flex items-center gap-1 font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-cyan-stack">
+          <main class="flex-1 max-w-6xl w-full mx-auto px-3 sm:px-page-margin py-gutter-lg flex flex-col gap-gutter-lg">
+            <div class="sticky top-14 z-20 -mx-3 sm:-mx-page-margin px-3 sm:px-page-margin py-2.5 bg-light-surface-container/95 dark:bg-dark-surface-container/95 backdrop-blur-sm border-b border-light-outline dark:border-dark-outline flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-2 min-w-0">
+                <button type="button" onclick="navigate('studio')" class="inline-flex items-center gap-1 font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-cyan-stack">
                   <span class="material-symbols-outlined text-title-md">arrow_back</span>
-                  <span>Cases / Problems</span>
+                  <span>Studio</span>
                 </button>
                 <span class="text-light-outline dark:text-dark-outline">/</span>
                 <span class="px-2 py-0.5 rounded bg-light-primary-container dark:bg-dark-primary-container font-mono text-[11px] text-light-on-primary-container dark:text-dark-on-primary-container">${isEdit ? 'EDITING CASE' : 'NEW CASE'}</span>
+                <div class="hidden md:flex items-center gap-1 ml-2 font-mono text-[11px]">
+                  <a href="#studio-case-meta" class="px-2 py-0.5 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high hover:text-cyan-stack">01 Details</a>
+                  <a href="#studio-case-brief" class="px-2 py-0.5 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high hover:text-cyan-stack">02 Brief</a>
+                  <a href="#studio-case-code" class="px-2 py-0.5 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high hover:text-cyan-stack">03 Code</a>
+                  <a href="#studio-case-testkit" class="px-2 py-0.5 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high text-cyan-stack hover:opacity-90">04 Test Generator</a>
+                </div>
               </div>
-              <div class="flex items-center gap-gutter-xs">
-                <button type="button" onclick="setStudioSubPage('cases-list')" class="px-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-label text-label-sm">Cancel</button>
-                <button type="button" onclick="state.studioModal={ type: 'case-detail', draft: true, tab: 'starter' }; renderModal();" class="inline-flex items-center gap-1 px-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-cyan-stack/60 text-cyan-stack font-label text-label-sm">
+              <div class="flex items-center gap-2 shrink-0">
+                <a href="/docs?role=creator#testkit-reference" target="_blank" rel="noopener" class="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-cyan-stack font-mono text-[11px] hover:border-cyan-stack">
+                  <span class="material-symbols-outlined text-[15px]">menu_book</span>
+                  <span>TestKit Docs</span>
+                </a>
+                <button type="button" onclick="navigate('studio')" class="px-3 py-1.5 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-label text-label-sm">Cancel</button>
+                <button type="button" onclick="state.studioModal={ type: 'case-detail', draft: true, tab: 'starter' }; renderModal();" class="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-cyan-stack/60 text-cyan-stack font-label text-label-sm">
                   <span class="material-symbols-outlined text-label-sm">visibility</span>
-                  <span>Preview</span>
+                  <span class="hidden sm:inline">Preview</span>
                 </button>
-                <button type="button" onclick="studioSaveCaseForm()" class="inline-flex items-center gap-1 px-gutter-lg py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm hover:opacity-90">
-                  <span class="material-symbols-outlined text-label-sm">save</span>
-                  <span>Save Case</span>
+                <button type="button" onclick="studioSaveCaseForm()" class="inline-flex items-center gap-1 px-4 py-1.5 rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm hover:opacity-90">
+                  <span class="material-symbols-outlined text-label-sm">verified</span>
+                  <span>Validate &amp; Save Case</span>
                 </button>
               </div>
             </div>
+
+            ${!isEdit ? `
+              <div class="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-low border border-indigo-signal/40 px-gutter-md py-gutter-sm flex flex-wrap items-center justify-between gap-2">
+                <span class="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Quick Start: pre-fill starter code, reference solution &amp; Codewars-style TestKit suite (Basic + Complex + Random)</span>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <button type="button" onclick="applyStudioCaseTemplate('math')" class="px-2.5 py-1 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline hover:border-emerald-heap font-mono text-[11px] text-emerald-heap">Math Pair</button>
+                  <button type="button" onclick="applyStudioCaseTemplate('array')" class="px-2.5 py-1 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline hover:border-cyan-stack font-mono text-[11px] text-cyan-stack">List / Array</button>
+                  <button type="button" onclick="applyStudioCaseTemplate('string')" class="px-2.5 py-1 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline hover:border-amber-ai font-mono text-[11px] text-amber-ai">String</button>
+                </div>
+              </div>
+            ` : ''}
 
             ${state.studioCaseFormError ? `
               <div class="px-gutter-md py-gutter-sm rounded bg-light-error-container dark:bg-dark-error-container border border-crimson-leak text-light-on-error-container dark:text-dark-on-error-container font-mono text-mono-sm flex items-center gap-2">
@@ -6667,7 +6977,7 @@
               </div>
             ` : ''}
 
-            <section class="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-lg flex flex-col gap-gutter-md">
+            <section id="studio-case-meta" class="scroll-mt-32 rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-lg flex flex-col gap-gutter-md">
               <h2 class="font-title text-title-md flex items-center gap-2"><span class="font-mono text-mono-sm text-cyan-stack">01</span> Core Metadata</h2>
 
               <div class="grid grid-cols-1 md:grid-cols-2 gap-gutter-md">
@@ -6748,7 +7058,7 @@
               </div>
             </section>
 
-            <section class="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-lg flex flex-col gap-gutter-md">
+            <section id="studio-case-brief" class="scroll-mt-32 rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-lg flex flex-col gap-gutter-md">
               <div class="flex items-center justify-between">
                 <h2 class="font-title text-title-md flex items-center gap-2"><span class="font-mono text-mono-sm text-cyan-stack">02</span> Problem Brief &amp; Arena Function Contract</h2>
                 <span class="font-mono text-[11px] text-emerald-heap">100% Synced with Code Arena Brief Tab</span>
@@ -6775,7 +7085,7 @@
               </div>
             </section>
 
-            <section class="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline overflow-hidden flex flex-col">
+            <section id="studio-case-code" class="scroll-mt-32 rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline overflow-hidden flex flex-col">
               <div class="px-gutter-lg py-gutter-sm border-b border-light-outline dark:border-dark-outline bg-light-surface-container-low dark:bg-dark-surface-container-low flex flex-col gap-gutter-sm">
                 <div class="flex flex-wrap items-center justify-between gap-gutter-sm">
                   <div class="flex items-center gap-gutter-xs">
@@ -6832,68 +7142,242 @@
               })()}
             </section>
 
-            <section class="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-lg flex flex-col gap-gutter-md">
-              <div class="flex flex-wrap items-center justify-between gap-gutter-sm">
-                <div class="flex items-center gap-2">
-                  <span class="font-mono text-mono-sm text-cyan-stack">04</span>
-                  <h2 class="font-title text-title-md">Test Cases Suite (${(d.tests || []).length})</h2>
-                </div>
-                <div class="flex flex-wrap items-center gap-gutter-xs">
-                  <div class="flex items-center gap-1">
-                    ${['All', 'Basic', 'Complex', 'Random'].map(s => `
-                      <button type="button" onclick="state.studioCaseTestSuiteFilter='${s}'; renderApp();" class="px-gutter-sm py-1 rounded font-mono text-mono-sm ${state.studioCaseTestSuiteFilter===s ? 'bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container' : 'bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant'}">${s}</button>
-                    `).join('')}
+            <!-- 04 Codewars-Style Universal Test Suite Generator & Per-Suite Performance Limits -->
+            <section id="studio-case-testkit" class="scroll-mt-32 rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-indigo-signal/60 overflow-hidden flex flex-col">
+              <div class="px-gutter-lg py-gutter-md border-b border-light-outline dark:border-dark-outline bg-light-surface-container-low dark:bg-dark-surface-container-low flex flex-wrap items-center justify-between gap-3">
+                <div class="flex flex-col gap-0.5">
+                  <div class="flex items-center gap-2">
+                    <span class="font-mono text-mono-sm text-cyan-stack">04</span>
+                    <h2 class="font-title text-title-md">Universal Test Suite Generator (<code class="font-mono text-cyan-stack">@codearena/testkit</code>)</h2>
                   </div>
-                  <button type="button" onclick="studioAddCaseTestRow()" class="inline-flex items-center gap-1 px-gutter-md py-1 rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm">
-                    <span class="material-symbols-outlined text-label-sm">add</span>
-                    <span>Add Test Case</span>
+                  <p class="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    Write TypeScript/JS generator code defining <strong>Basic</strong>, <strong>Complex</strong>, and <strong>Random</strong> suites. CodeArena typechecks your suite, enforces per-suite performance budgets, runs your Reference Solution, and auto-generates typed test displays for JS, TS, Python &amp; C++.
+                  </p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <a href="/docs?role=creator#testkit-reference" target="_blank" rel="noopener" class="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-cyan-stack font-mono text-[12px] hover:border-cyan-stack">
+                    <span class="material-symbols-outlined text-[15px]">menu_book</span>
+                    <span>API &amp; Typechecking Docs</span>
+                  </a>
+                  <button type="button" onclick="studioVerifyCaseSolution()" ${state.studioTestValidating ? 'disabled' : ''} class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded bg-emerald-heap/15 border border-emerald-heap text-emerald-heap font-mono text-[12px] font-semibold hover:bg-emerald-heap/25 disabled:opacity-50">
+                    <span class="material-symbols-outlined text-[16px]">${state.studioTestValidating ? 'hourglass_top' : 'play_circle'}</span>
+                    <span>${state.studioTestValidating ? 'Typechecking & Running...' : 'Typecheck & Dry-Run Reference Solution'}</span>
                   </button>
                 </div>
               </div>
 
-              <div class="flex flex-col gap-gutter-sm">
-                ${visibleTests.length === 0 ? `
-                  <div class="p-gutter-lg text-center rounded border border-dashed border-light-outline dark:border-dark-outline text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">No test cases in this suite filter. Click "+ Add Test Case" above.</div>
-                ` : visibleTests.map(t => {
-                  const realIdx = d.tests.findIndex(x => x.id === t.id);
-                  const nodeArrStr = Array.isArray(t.inputValues) ? JSON.stringify(t.inputValues) : '';
-                  return `
-                    <div class="rounded bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline p-gutter-md flex flex-col gap-gutter-sm">
-                      <div class="grid grid-cols-1 sm:grid-cols-12 gap-gutter-sm items-center">
-                        <input type="text" value="${escapeHtml(t.name)}" oninput="state.studioCaseDraft.tests[${realIdx}].name=this.value;" placeholder="Case #1 · Basic Input" class="sm:col-span-5 rounded px-gutter-sm py-1 bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-body-sm font-medium" />
-                        <select onchange="state.studioCaseDraft.tests[${realIdx}].suite=this.value;" class="sm:col-span-3 rounded px-gutter-sm py-1 bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-mono-sm">
-                          <option value="Basic" ${t.suite==='Basic'?'selected':''}>Suite: Basic</option>
-                          <option value="Complex" ${t.suite==='Complex'?'selected':''}>Suite: Complex</option>
-                          <option value="Random" ${t.suite==='Random'?'selected':''}>Suite: Random</option>
-                        </select>
-                        <div class="sm:col-span-3 flex items-center gap-1.5">
-                          <input type="number" min="5" value="${t.timeLimitMs}" oninput="state.studioCaseDraft.tests[${realIdx}].timeLimitMs=Number(this.value)||25;" class="w-full rounded px-gutter-sm py-1 bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-mono-sm tabular-nums" />
-                          <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">ms</span>
-                        </div>
-                        <div class="sm:col-span-1 flex justify-end">
-                          <button type="button" onclick="studioRemoveCaseTestRow('${t.id}')" title="Delete Test Case" class="p-1 rounded bg-light-error-container/50 dark:bg-dark-error-container/50 text-crimson-leak hover:opacity-80">
-                            <span class="material-symbols-outlined text-title-md">delete</span>
-                          </button>
-                        </div>
-                      </div>
-
-                      <div class="grid grid-cols-1 md:grid-cols-3 gap-gutter-sm">
-                        <label class="flex flex-col gap-0.5">
-                          <span class="font-mono text-[10px] text-cyan-stack uppercase">Heap/List Node Array (Optional JSON)</span>
-                          <input type="text" value="${escapeHtml(nodeArrStr)}" onchange="studioSyncTestInputValues(${realIdx}, this.value)" placeholder="[10, 20, 30]" class="rounded px-gutter-sm py-1 bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline font-mono text-mono-sm" />
-                        </label>
-                        <label class="flex flex-col gap-0.5">
-                          <span class="font-mono text-[10px] text-light-on-surface-variant dark:text-dark-on-surface-variant uppercase">Arena Input Display</span>
-                          <input type="text" value="${escapeHtml(t.inputDisplay)}" oninput="state.studioCaseDraft.tests[${realIdx}].inputDisplay=this.value;" placeholder="head = { val: 10, next: null }" class="rounded px-gutter-sm py-1 bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline font-mono text-mono-sm" />
-                        </label>
-                        <label class="flex flex-col gap-0.5">
-                          <span class="font-mono text-[10px] text-emerald-heap uppercase">Arena Expected Display</span>
-                          <input type="text" value="${escapeHtml(t.expectedDisplay)}" oninput="state.studioCaseDraft.tests[${realIdx}].expectedDisplay=this.value;" placeholder="null (0 leaks)" class="rounded px-gutter-sm py-1 bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline font-mono text-mono-sm text-emerald-heap" />
-                        </label>
-                      </div>
+              <div class="p-gutter-lg flex flex-col gap-gutter-md">
+                <!-- Per-Suite Max Performance Time Configuration -->
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-gutter-sm">
+                  <div class="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-low border ${valRes ? (valRes.summary?.hasBasic ? 'border-emerald-heap/60' : 'border-crimson-leak') : 'border-light-outline dark:border-dark-outline'} p-3.5 flex flex-col gap-2">
+                    <div class="flex items-center justify-between">
+                      <span class="inline-flex items-center gap-1.5 font-mono text-mono-sm font-semibold text-emerald-heap">
+                        <span class="w-2 h-2 rounded-full bg-emerald-heap"></span>
+                        Basic Suite
+                      </span>
+                      <span class="font-mono text-[11px] px-1.5 py-0.5 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant">${basicCnt} tests</span>
                     </div>
-                  `;
-                }).join('')}
+                    <p class="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">Core happy-path examples visible immediately in the Arena.</p>
+                    <label class="flex items-center justify-between gap-2 pt-1 border-t border-light-outline-variant dark:border-dark-outline-variant">
+                      <span class="font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">Max Perf Time</span>
+                      <div class="flex items-center gap-1">
+                        <input type="number" min="5" max="5000" value="${limits.basic ?? 50}" oninput="state.studioCaseDraft.suiteTimeLimits.basic=Math.max(5, Math.min(5000, Number(this.value)||50)); state.studioCaseVerified=false;" class="w-20 rounded px-2 py-1 bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline font-mono text-mono-sm text-right tabular-nums" />
+                        <span class="font-mono text-[11px] text-cyan-stack">ms</span>
+                      </div>
+                    </label>
+                  </div>
+
+                  <div class="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-low border ${valRes ? (valRes.summary?.hasComplex ? 'border-cyan-stack/60' : 'border-crimson-leak') : 'border-light-outline dark:border-dark-outline'} p-3.5 flex flex-col gap-2">
+                    <div class="flex items-center justify-between">
+                      <span class="inline-flex items-center gap-1.5 font-mono text-mono-sm font-semibold text-cyan-stack">
+                        <span class="w-2 h-2 rounded-full bg-cyan-stack"></span>
+                        Complex Suite
+                      </span>
+                      <span class="font-mono text-[11px] px-1.5 py-0.5 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant">${complexCnt} tests</span>
+                    </div>
+                    <p class="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">Boundary, edge-case, negative, empty &amp; large-input stress tests.</p>
+                    <label class="flex items-center justify-between gap-2 pt-1 border-t border-light-outline-variant dark:border-dark-outline-variant">
+                      <span class="font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">Max Perf Time</span>
+                      <div class="flex items-center gap-1">
+                        <input type="number" min="5" max="5000" value="${limits.complex ?? 150}" oninput="state.studioCaseDraft.suiteTimeLimits.complex=Math.max(5, Math.min(5000, Number(this.value)||150)); state.studioCaseVerified=false;" class="w-20 rounded px-2 py-1 bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline font-mono text-mono-sm text-right tabular-nums" />
+                        <span class="font-mono text-[11px] text-cyan-stack">ms</span>
+                      </div>
+                    </label>
+                  </div>
+
+                  <div class="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-low border ${valRes ? (valRes.summary?.hasRandom ? 'border-amber-ai/60' : 'border-crimson-leak') : 'border-light-outline dark:border-dark-outline'} p-3.5 flex flex-col gap-2">
+                    <div class="flex items-center justify-between">
+                      <span class="inline-flex items-center gap-1.5 font-mono text-mono-sm font-semibold text-amber-ai">
+                        <span class="w-2 h-2 rounded-full bg-amber-ai"></span>
+                        Random Suite
+                      </span>
+                      <span class="font-mono text-[11px] px-1.5 py-0.5 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant">${randomCnt} tests</span>
+                    </div>
+                    <p class="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">Anti-hardcoding randomized cases regenerated fresh on every Run/Submit.</p>
+                    <label class="flex items-center justify-between gap-2 pt-1 border-t border-light-outline-variant dark:border-dark-outline-variant">
+                      <span class="font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">Max Perf Time</span>
+                      <div class="flex items-center gap-1">
+                        <input type="number" min="5" max="5000" value="${limits.random ?? 100}" oninput="state.studioCaseDraft.suiteTimeLimits.random=Math.max(5, Math.min(5000, Number(this.value)||100)); state.studioCaseVerified=false;" class="w-20 rounded px-2 py-1 bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline font-mono text-mono-sm text-right tabular-nums" />
+                        <span class="font-mono text-[11px] text-cyan-stack">ms</span>
+                      </div>
+                    </label>
+                  </div>
+                </div>
+
+                <!-- Live Validation Gate Checklist -->
+                <div class="flex flex-wrap items-center gap-2 px-3 py-2 rounded bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant font-mono text-[11px]">
+                  <span class="text-light-on-surface-variant dark:text-dark-on-surface-variant uppercase mr-1">Save Gate:</span>
+                  ${[
+                    { label: 'Basic Suite', ok: valRes ? !!valRes.summary?.hasBasic : null },
+                    { label: 'Complex Suite', ok: valRes ? !!valRes.summary?.hasComplex : null },
+                    { label: 'Random Suite', ok: valRes ? !!valRes.summary?.hasRandom : null },
+                    { label: 'TS Typecheck & AST', ok: valRes ? !!valRes.ok : null },
+                    { label: 'Ref Solution 100%', ok: dryRes ? !!dryRes.allPassed : null },
+                  ].map((item) => `
+                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded border ${
+                      item.ok === true
+                        ? 'bg-emerald-heap/10 border-emerald-heap/50 text-emerald-heap'
+                        : item.ok === false
+                        ? 'bg-crimson-leak/10 border-crimson-leak/60 text-crimson-leak'
+                        : 'bg-light-surface-container-high dark:bg-dark-surface-container-high border-light-outline dark:border-dark-outline text-light-on-surface-variant dark:text-dark-on-surface-variant'
+                    }">
+                      <span class="material-symbols-outlined text-[13px]">${item.ok === true ? 'check_circle' : item.ok === false ? 'cancel' : 'radio_button_unchecked'}</span>
+                      <span>${item.label}</span>
+                    </span>
+                  `).join('')}
+                </div>
+
+                <!-- Test Generator Code Editor -->
+                <div class="rounded-md border border-light-outline dark:border-dark-outline overflow-hidden flex flex-col">
+                  <div class="px-3 py-2 bg-light-surface-container-high dark:bg-dark-surface-container-high border-b border-light-outline dark:border-dark-outline flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
+                      <span class="text-cyan-stack font-semibold">test-suite.generator.ts</span>
+                      <span class="text-light-outline dark:text-dark-outline">|</span>
+                      <span class="text-light-on-surface-variant dark:text-dark-on-surface-variant">Insert:</span>
+                      <button type="button" onclick="studioInsertTestKitSnippet('basic')" class="px-2 py-0.5 rounded bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline hover:border-emerald-heap text-emerald-heap">+ Basic</button>
+                      <button type="button" onclick="studioInsertTestKitSnippet('complex')" class="px-2 py-0.5 rounded bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline hover:border-cyan-stack text-cyan-stack">+ Complex</button>
+                      <button type="button" onclick="studioInsertTestKitSnippet('random')" class="px-2 py-0.5 rounded bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline hover:border-amber-ai text-amber-ai">+ Random</button>
+                      <button type="button" onclick="studioInsertTestKitSnippet('intArray')" class="px-2 py-0.5 rounded bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline hover:border-indigo-signal">+ gen.intArray()</button>
+                    </div>
+                    <div class="flex items-center gap-1.5 font-mono text-[11px]">
+                      <span class="text-light-on-surface-variant dark:text-dark-on-surface-variant">Load Preset:</span>
+                      <button type="button" onclick="studioApplyTestGeneratorTemplate('math')" class="px-2 py-0.5 rounded border border-light-outline dark:border-dark-outline hover:border-emerald-heap">Math</button>
+                      <button type="button" onclick="studioApplyTestGeneratorTemplate('array')" class="px-2 py-0.5 rounded border border-light-outline dark:border-dark-outline hover:border-cyan-stack">Array</button>
+                      <button type="button" onclick="studioApplyTestGeneratorTemplate('string')" class="px-2 py-0.5 rounded border border-light-outline dark:border-dark-outline hover:border-amber-ai">String</button>
+                    </div>
+                  </div>
+                  <div class="flex bg-light-surface dark:bg-dark-surface">
+                    <div aria-hidden="true" class="select-none py-3 px-2.5 text-right font-mono text-[12px] leading-6 text-light-on-surface-variant/50 dark:text-dark-on-surface-variant/50 bg-light-surface-container-low dark:bg-dark-surface-container-low border-r border-light-outline-variant dark:border-dark-outline-variant min-w-[42px]">
+                      ${Array.from({ length: Math.max(16, genLinesCount) }, (_, i) => `<div>${i + 1}</div>`).join('')}
+                    </div>
+                    <textarea
+                      id="studio-test-generator-editor"
+                      rows="${Math.max(16, Math.min(32, genLinesCount + 2))}"
+                      spellcheck="false"
+                      oninput="state.studioCaseDraft.testGeneratorCode=this.value; state.studioCaseVerified=false;"
+                      placeholder="describe('Basic', () => { ... });"
+                      class="flex-1 w-full p-3 bg-transparent border-0 focus:ring-0 font-mono text-[12.5px] leading-6 text-light-on-surface dark:text-dark-on-surface resize-y"
+                    >${escapeHtml(d.testGeneratorCode || '')}</textarea>
+                  </div>
+                </div>
+
+                <!-- Live TypeScript / AST / Security Diagnostics Panel -->
+                ${valRes && Array.isArray(valRes.diagnostics) && valRes.diagnostics.length > 0 ? `
+                  <div class="rounded-md bg-light-error-container/40 dark:bg-dark-error-container/40 border border-crimson-leak p-3.5 flex flex-col gap-2">
+                    <div class="flex items-center justify-between font-mono text-[12px] text-crimson-leak font-semibold">
+                      <span class="inline-flex items-center gap-1.5">
+                        <span class="material-symbols-outlined text-[16px]">bug_report</span>
+                        <span>TestKit Diagnostics (${valRes.diagnostics.length})</span>
+                      </span>
+                      <span class="text-[11px] uppercase">Fix all errors to save</span>
+                    </div>
+                    <ul class="flex flex-col gap-1.5 font-mono text-[12px]">
+                      ${valRes.diagnostics.map((diag) => `
+                        <li class="flex flex-wrap items-start gap-2 px-2.5 py-1.5 rounded bg-light-surface dark:bg-dark-surface border border-crimson-leak/40">
+                          <span class="px-1.5 py-0.5 rounded bg-crimson-leak/15 text-crimson-leak text-[10px] uppercase shrink-0">${escapeHtml(diag.source || 'error')} · ${escapeHtml(diag.code || 'ERR')}</span>
+                          <span class="text-amber-ai shrink-0">L${diag.line || 1}:${diag.column || 1}</span>
+                          <span class="text-light-on-surface dark:text-dark-on-surface flex-1">${escapeHtml(diag.message)}</span>
+                        </li>
+                      `).join('')}
+                    </ul>
+                  </div>
+                ` : ''}
+
+                <!-- Auto-Generated Test Cases Display Preview (Driven by Generator Typings & Dry-Run) -->
+                <div class="rounded-md bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline overflow-hidden flex flex-col">
+                  <div class="px-3.5 py-2.5 bg-light-surface-container-low dark:bg-dark-surface-container-low border-b border-light-outline dark:border-dark-outline flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex items-center gap-2">
+                      <span class="material-symbols-outlined text-cyan-stack text-[18px]">table_view</span>
+                      <span class="font-title text-body-md font-semibold">Generated Test Cases Display Preview (${previewTests.length})</span>
+                      ${valRes && valRes.summary?.signature ? `
+                        <span class="hidden md:inline px-2 py-0.5 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high font-mono text-[11px] text-cyan-stack">
+                          ${escapeHtml(valRes.summary.signature.fnName)}(${escapeHtml((valRes.summary.signature.params || []).map((p) => `${p.name}: ${p.type}`).join(', '))}) → ${escapeHtml(valRes.summary.signature.returnType || 'unknown')}
+                        </span>
+                      ` : ''}
+                    </div>
+                    <div class="flex flex-wrap items-center gap-1 font-mono text-[11px]">
+                      ${['All', 'Basic', 'Complex', 'Random'].map((s) => {
+                        const cCount = s === 'All' ? previewTests.length : s === 'Basic' ? basicCnt : s === 'Complex' ? complexCnt : randomCnt;
+                        return `<button type="button" onclick="state.studioTestPreviewSuite='${s}'; renderApp();" class="px-2.5 py-1 rounded ${state.studioTestPreviewSuite === s ? 'bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container font-semibold' : 'bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant'}">${s} (${cCount})</button>`;
+                      }).join('')}
+                    </div>
+                  </div>
+
+                  ${visiblePreviewTests.length === 0 ? `
+                    <div class="p-6 text-center text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant flex flex-col items-center gap-2">
+                      <span class="material-symbols-outlined text-3xl text-cyan-stack/60">science</span>
+                      <p>Click <strong>Typecheck &amp; Dry-Run Reference Solution</strong> above to compile your generator and preview all auto-formatted Basic, Complex &amp; Random test case displays.</p>
+                    </div>
+                  ` : `
+                    <div class="overflow-x-auto">
+                      <table class="w-full text-left font-mono text-[12px]">
+                        <thead>
+                          <tr class="border-b border-light-outline dark:border-dark-outline bg-light-surface-container-low/60 dark:bg-dark-surface-container-low/60 text-light-on-surface-variant dark:text-dark-on-surface-variant text-[11px] uppercase">
+                            <th class="py-2 px-3">Suite</th>
+                            <th class="py-2 px-3">Test Case</th>
+                            <th class="py-2 px-3">Generated Input Display (Typed)</th>
+                            <th class="py-2 px-3">Expected Output</th>
+                            <th class="py-2 px-3 text-right">Perf / Status</th>
+                          </tr>
+                        </thead>
+                        <tbody class="divide-y divide-light-outline-variant/50 dark:divide-dark-outline-variant/50">
+                          ${visiblePreviewTests.map((pt) => {
+                            const dr = dryMap.get(pt.id);
+                            const suiteColor = pt.suite === 'Basic' ? 'text-emerald-heap border-emerald-heap/40 bg-emerald-heap/10' : pt.suite === 'Complex' ? 'text-cyan-stack border-cyan-stack/40 bg-cyan-stack/10' : 'text-amber-ai border-amber-ai/40 bg-amber-ai/10';
+                            return `
+                              <tr class="hover:bg-light-surface-container-low/40 dark:hover:bg-dark-surface-container-low/40">
+                                <td class="py-2 px-3 whitespace-nowrap">
+                                  <span class="px-1.5 py-0.5 rounded border text-[10px] font-semibold ${suiteColor}">${escapeHtml(pt.suite)}</span>
+                                </td>
+                                <td class="py-2 px-3">
+                                  <div class="text-light-on-surface dark:text-dark-on-surface font-medium">${escapeHtml(pt.name)}</div>
+                                  ${Array.isArray(pt.tags) && pt.tags.length > 0 ? `<div class="flex flex-wrap gap-1 mt-0.5">${pt.tags.map((tg) => `<span class="text-[10px] text-light-on-surface-variant dark:text-dark-on-surface-variant">#${escapeHtml(tg)}</span>`).join('')}</div>` : ''}
+                                </td>
+                                <td class="py-2 px-3 max-w-sm">
+                                  <div class="text-light-on-surface dark:text-dark-on-surface break-all">${escapeHtml(pt.inputDisplay)}</div>
+                                  ${Array.isArray(pt.paramTypes) && pt.paramTypes.length > 0 ? `<div class="text-[10px] text-cyan-stack/80 mt-0.5">types: (${escapeHtml(pt.paramTypes.join(', '))})</div>` : ''}
+                                </td>
+                                <td class="py-2 px-3 max-w-xs">
+                                  <div class="text-emerald-heap break-all">${escapeHtml(pt.expectedDisplay)}</div>
+                                  ${pt.expectedType ? `<div class="text-[10px] text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5">returns: ${escapeHtml(pt.expectedType)}</div>` : ''}
+                                </td>
+                                <td class="py-2 px-3 text-right whitespace-nowrap">
+                                  ${dr ? (
+                                    dr.passed
+                                      ? `<div class="inline-flex items-center gap-1 text-emerald-heap font-semibold"><span>PASS</span><span class="text-[11px] font-normal text-light-on-surface-variant dark:text-dark-on-surface-variant">${dr.elapsedMs}ms / ${pt.timeLimitMs}ms</span></div>`
+                                      : dr.timeLimitExceeded
+                                      ? `<div class="inline-flex items-center gap-1 text-amber-ai font-semibold"><span>TLE</span><span class="text-[11px]">${dr.elapsedMs}ms &gt; ${pt.timeLimitMs}ms</span></div>`
+                                      : `<div class="flex flex-col items-end text-crimson-leak"><span class="font-semibold">FAIL</span><span class="text-[10px] max-w-[180px] truncate" title="${escapeHtml(dr.error || dr.actualDisplay)}">${escapeHtml(dr.error || dr.actualDisplay)}</span></div>`
+                                  ) : `<span class="text-light-on-surface-variant dark:text-dark-on-surface-variant">≤ ${pt.timeLimitMs}ms</span>`}
+                                </td>
+                              </tr>
+                            `;
+                          }).join('')}
+                        </tbody>
+                      </table>
+                    </div>
+                  `}
+                </div>
               </div>
             </section>
           </main>
@@ -6986,6 +7470,7 @@
                 </article>
               `).join('')}
             </div>
+            ${renderLazySentinel('studioLessons', 'lessons')}
           </main>
         `;
       } else if (sub === 'lesson-form') {
@@ -6999,28 +7484,39 @@
         const mod = d.modules[modIdx];
 
         bodyHtml = `
-          <main class="flex-1 max-w-7xl w-full mx-auto px-page-margin py-gutter-lg flex flex-col gap-gutter-lg">
-            <div class="flex flex-wrap items-center justify-between gap-gutter-sm pb-gutter-md border-b border-light-outline dark:border-dark-outline">
-              <div class="flex items-center gap-gutter-sm">
-                <button type="button" onclick="setStudioSubPage('lessons-list')" class="inline-flex items-center gap-1 font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-cyan-stack">
+          <main class="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-page-margin py-gutter-lg flex flex-col gap-gutter-lg">
+            <div class="sticky top-14 z-20 -mx-3 sm:-mx-page-margin px-3 sm:px-page-margin py-2.5 bg-light-surface-container/95 dark:bg-dark-surface-container/95 backdrop-blur-sm border-b border-light-outline dark:border-dark-outline flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-2 min-w-0">
+                <button type="button" onclick="navigate('studio')" class="inline-flex items-center gap-1 font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-cyan-stack">
                   <span class="material-symbols-outlined text-title-md">arrow_back</span>
-                  <span>Lessons &amp; Modules</span>
+                  <span>Studio</span>
                 </button>
                 <span class="text-light-outline dark:text-dark-outline">/</span>
                 <span class="px-2 py-0.5 rounded bg-light-primary-container dark:bg-dark-primary-container font-mono text-[11px] text-light-on-primary-container dark:text-dark-on-primary-container">${isEdit ? 'EDITING LESSON' : 'NEW LESSON'}</span>
               </div>
-              <div class="flex items-center gap-gutter-xs">
-                <button type="button" onclick="setStudioSubPage('lessons-list')" class="px-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-label text-label-sm">Cancel</button>
-                <button type="button" onclick="state.studioModal={ type: 'lesson-detail', draft: true, moduleIdx: ${modIdx} }; renderModal();" class="inline-flex items-center gap-1 px-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-cyan-stack/60 text-cyan-stack font-label text-label-sm">
+              <div class="flex items-center gap-2 shrink-0">
+                <button type="button" onclick="navigate('studio')" class="px-3 py-1.5 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-label text-label-sm">Cancel</button>
+                <button type="button" onclick="state.studioModal={ type: 'lesson-detail', draft: true, moduleIdx: ${modIdx} }; renderModal();" class="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-cyan-stack/60 text-cyan-stack font-label text-label-sm">
                   <span class="material-symbols-outlined text-label-sm">visibility</span>
-                  <span>Preview Track</span>
+                  <span class="hidden sm:inline">Preview</span>
                 </button>
-                <button type="button" onclick="studioSaveLessonForm()" class="inline-flex items-center gap-1 px-gutter-lg py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm hover:opacity-90">
+                <button type="button" onclick="studioSaveLessonForm()" class="inline-flex items-center gap-1 px-4 py-1.5 rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm hover:opacity-90">
                   <span class="material-symbols-outlined text-label-sm">save</span>
                   <span>Save Lesson</span>
                 </button>
               </div>
             </div>
+
+            ${!isEdit ? `
+              <div class="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-low border border-indigo-signal/40 px-gutter-md py-gutter-sm flex flex-wrap items-center justify-between gap-2">
+                <span class="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Quick Start: pick a starter lesson template to pre-fill track info &amp; first module</span>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <button type="button" onclick="applyStudioLessonTemplate('print')" class="px-2.5 py-1 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline hover:border-emerald-heap font-mono text-[11px] text-emerald-heap">Print / Zero</button>
+                  <button type="button" onclick="applyStudioLessonTemplate('loops')" class="px-2.5 py-1 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline hover:border-cyan-stack font-mono text-[11px] text-cyan-stack">Variables &amp; Loops</button>
+                  <button type="button" onclick="applyStudioLessonTemplate('lists')" class="px-2.5 py-1 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline hover:border-amber-ai font-mono text-[11px] text-amber-ai">Lists &amp; Functions</button>
+                </div>
+              </div>
+            ` : ''}
 
             ${state.studioLessonFormError ? `
               <div class="px-gutter-md py-gutter-sm rounded bg-light-error-container dark:bg-dark-error-container border border-crimson-leak text-light-on-error-container dark:text-dark-on-error-container font-mono text-mono-sm flex items-center gap-2">
@@ -7050,8 +7546,8 @@
               <div class="grid grid-cols-1 md:grid-cols-12 gap-gutter-md items-end">
                 <div class="md:col-span-5 flex flex-col gap-1">
                   <span class="font-label text-label-sm">Difficulty</span>
-                  <div class="grid grid-cols-3 gap-gutter-xs">
-                    ${['EASY', 'MEDIUM', 'HARD'].map(diff => `
+                  <div class="grid grid-cols-4 gap-gutter-xs">
+                    ${['EASY', 'MEDIUM', 'HARD', 'BOSS'].map(diff => `
                       <button type="button" onclick="state.studioLessonDraft.difficulty='${diff}'; renderApp();" class="py-gutter-xs rounded font-mono text-mono-sm border ${
                         d.difficulty === diff ? studioDiffBadgeClasses(diff) + ' font-semibold ring-1 ring-current' : 'bg-light-surface-container-low dark:bg-dark-surface-container-low border-light-outline dark:border-dark-outline text-light-on-surface-variant dark:text-dark-on-surface-variant'
                       }">${diff}</button>
@@ -7427,9 +7923,8 @@
                     </div>
                     ${selectedCase ? `
                       <div class="flex flex-wrap items-center gap-gutter-xs pt-0.5 font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                        <span>by ${selectedCase.creator}</span>
-                        <span>·</span>
-                        <span>${selectedCase.tags.join(', ')}</span>
+                        <span>by ${escapeHtml(selectedCase.creator || '@codearena')}</span>
+                        ${Array.isArray(selectedCase.tags) && selectedCase.tags.length > 0 ? `<span>·</span><span>${escapeHtml(selectedCase.tags.join(', '))}</span>` : ''}
                       </div>
                     ` : `
                       <p class="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Explore and choose a debugging case for both teams to compete on.</p>
@@ -7537,17 +8032,23 @@
               </section>
 
               <section class="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-lg flex flex-col gap-gutter-md">
-                <h2 data-design-text-token="title-md" class="font-title text-title-md">Recent Party Matches</h2>
-                <div class="flex flex-col divide-y divide-light-outline-variant dark:divide-dark-outline-variant text-body-sm">
-                  ${db.party.history.map(h => `
+                <div class="flex items-center justify-between">
+                  <h2 data-design-text-token="title-md" class="font-title text-title-md">Recent Party Matches</h2>
+                  ${window.caLazy && window.caLazy.stores.partyHistory.total > 0 ? `<span class="font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">${window.caLazy.stores.partyHistory.total} total</span>` : ''}
+                </div>
+                <div data-ca-scroll-root="partyHistory" class="max-h-80 overflow-y-auto pr-1 flex flex-col divide-y divide-light-outline-variant dark:divide-dark-outline-variant text-body-sm">
+                  ${(db.party.history || []).length === 0 ? `
+                    <div class="py-gutter-md text-center text-light-on-surface-variant dark:text-dark-on-surface-variant">No party matches played yet.</div>
+                  ` : (db.party.history || []).map(h => `
                     <div class="py-gutter-sm flex items-center justify-between">
                       <div>
-                        <div class="font-mono text-mono-sm ${h.result==='WIN' ? 'text-emerald-heap' : 'text-crimson-leak'}">${h.result} · ${h.mode}</div>
-                        <div class="text-light-on-surface-variant dark:text-dark-on-surface-variant">${h.when}</div>
+                        <div class="font-mono text-mono-sm ${h.result==='WIN' ? 'text-emerald-heap' : 'text-crimson-leak'}">${escapeHtml(h.result)} · ${escapeHtml(h.mode)}</div>
+                        <div class="text-light-on-surface-variant dark:text-dark-on-surface-variant">${escapeHtml(h.caseTitle || '')}${h.caseTitle ? ' · ' : ''}${escapeHtml(h.when)}</div>
                       </div>
-                      <span class="font-mono text-mono-sm tabular-nums ${h.result==='WIN' ? 'text-emerald-heap' : 'text-crimson-leak'}">${h.delta}</span>
+                      <span class="font-mono text-mono-sm tabular-nums ${h.result==='WIN' ? 'text-emerald-heap' : 'text-crimson-leak'}">${escapeHtml(h.delta)}</span>
                     </div>
                   `).join('')}
+                  ${renderLazySentinel('partyHistory', 'matches')}
                 </div>
               </section>
             </div>
@@ -7596,9 +8097,9 @@
                 <span class="px-gutter-sm py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-mono-sm">Code: ${db.party.code}</span>
               </div>
               <div class="flex items-center gap-gutter-sm">
-                <button type="button" onclick="state.partyCopied=true; showToast('Copied invite link: ${db.party.code}'); renderApp();" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-label-sm">
-                  <span class="material-symbols-outlined text-label-sm" aria-hidden="true">content_copy</span>
-                  <span>${state.partyCopied ? 'Copied ✓' : 'Copy Invite Link'}</span>
+                <button type="button" onclick="copyPartyInviteLink('${db.party.code}')" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-label-sm hover:border-indigo-signal">
+                  <span class="material-symbols-outlined text-label-sm" aria-hidden="true">${state.partyCopied ? 'check' : 'content_copy'}</span>
+                  <span>${state.partyCopied ? 'Link Copied ✓' : 'Copy Invite Link'}</span>
                 </button>
                 <button type="button" onclick="leavePartyAction()" class="px-gutter-md py-gutter-xs rounded border border-crimson-leak text-crimson-leak text-label-sm">Leave Party</button>
               </div>
@@ -7620,7 +8121,7 @@
                   <span>·</span>
                   <span class="px-2 py-0.5 rounded border font-mono text-[11px] ${getLangMeta(db.party.language || 'javascript').color}">${getLangMeta(db.party.language || 'javascript').label}</span>
                   <span>·</span>
-                  <span class="text-amber-ai">Competitive Mode (Helpers Off)</span>
+                  <span class="text-emerald-heap">Waiting for Players</span>
                 </div>
               </div>
 
@@ -7629,9 +8130,8 @@
                   <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant uppercase">Selected Case</span>
                   <div class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">${partyCase.title}</div>
                   <div class="flex flex-wrap items-center gap-1 pt-0.5">
-                    <span class="font-mono text-[11px] text-cyan-stack">${partyCase.creator}</span>
-                    <span class="text-light-on-surface-variant dark:text-dark-on-surface-variant">·</span>
-                    <span class="font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">${partyCase.tags.join(', ')}</span>
+                    <span class="font-mono text-[11px] text-cyan-stack">${escapeHtml(partyCase.creator || '@codearena')}</span>
+                    ${Array.isArray(partyCase.tags) && partyCase.tags.length > 0 ? `<span class="text-light-on-surface-variant dark:text-dark-on-surface-variant">·</span><span class="font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">${escapeHtml(partyCase.tags.join(', '))}</span>` : ''}
                   </div>
                 </div>
 
@@ -7641,7 +8141,7 @@
                     <span class="px-gutter-sm py-0.5 rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high border font-mono text-mono-sm font-semibold ${diffColor}">${partyCase.difficulty}</span>
                     <span class="font-mono text-title-md text-emerald-heap tabular-nums">+${partyCase.xp} XP</span>
                   </div>
-                  <span class="font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">Pass Rate: ${partyCase.passRate}% · ${partyCase.tests.length} Test Suites</span>
+                  <span class="font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">Pass Rate: ${partyCase.passRate ?? 100}% · ${Array.isArray(partyCase.tests) ? partyCase.tests.length : (partyCase.testCount || 3)} Test Suites</span>
                 </div>
 
                 <div class="rounded bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline p-gutter-md flex flex-col justify-between gap-gutter-xs">
@@ -8128,49 +8628,75 @@
 
               <!-- Right Column: Recent Solved Cases & Party Match History -->
               <div class="lg:col-span-7 flex flex-col gap-gutter-lg">
-                <section class="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline overflow-hidden">
-                  <div class="px-gutter-lg py-gutter-md border-b border-light-outline dark:border-dark-outline bg-light-surface-container-low dark:bg-dark-surface-container-low flex items-center justify-between">
-                    <h2 class="font-headline text-headline-md">Recent Solved Cases</h2>
-                    <button type="button" onclick="navigate('cases')" class="font-mono text-mono-sm text-cyan-stack hover:underline">Browse Cases</button>
-                  </div>
-                  <div class="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
-                    ${solvedCases.length === 0 ? `
-                      <div class="p-gutter-lg text-center text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">No cases solved yet. Jump into Train Solo to crack your first case!</div>
-                    ` : solvedCases.map(c => `
-                      <div class="px-gutter-lg py-gutter-md flex items-center justify-between gap-gutter-md hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low">
-                        <div class="min-w-0">
-                          <div class="flex items-center gap-2">
-                            <span class="px-1.5 py-0.5 rounded border font-mono text-[10px] ${studioDiffBadgeClasses(c.difficulty)}">${c.difficulty}</span>
-                            <span class="font-title text-body-md truncate">${escapeHtml(c.title)}</span>
-                          </div>
-                          <div class="font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5">Solved ${escapeHtml(c.solvedAt || 'Recently')} · +${c.xp} XP · ${(c.tags || []).join(' · ')}</div>
+                ${(() => {
+                  const previewSolved = state.statsSolvedPreview && Array.isArray(state.statsSolvedPreview.items)
+                    ? state.statsSolvedPreview.items
+                    : solvedCases.slice(0, 5);
+                  const solvedTotal = state.statsSolvedPreview ? Number(state.statsSolvedPreview.total || previewSolved.length) : solvedCases.length;
+                  const previewParty = state.statsPartyPreview && Array.isArray(state.statsPartyPreview.items)
+                    ? state.statsPartyPreview.items
+                    : (db.party.history || []).slice(0, 5);
+                  const partyTotal = state.statsPartyPreview ? Number(state.statsPartyPreview.total || previewParty.length) : (db.party.history || []).length;
+                  return `
+                    <section class="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline overflow-hidden">
+                      <div class="px-gutter-lg py-gutter-md border-b border-light-outline dark:border-dark-outline bg-light-surface-container-low dark:bg-dark-surface-container-low flex items-center justify-between gap-2">
+                        <div class="flex items-center gap-2">
+                          <h2 class="font-headline text-headline-md">Recent Solved Cases</h2>
+                          <span class="px-2 py-0.5 rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high font-mono text-[11px] text-emerald-heap tabular-nums">${solvedTotal}</span>
                         </div>
-                        <button type="button" onclick="openCaseOverview('${c.id}')" class="shrink-0 px-gutter-sm py-1 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-xs text-cyan-stack hover:border-cyan-stack">View</button>
+                        <div class="flex items-center gap-3">
+                          ${solvedTotal > 0 ? `<button type="button" onclick="openStatsSolvedModal()" class="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-cyan-stack/60 font-mono text-[11px] text-cyan-stack hover:border-cyan-stack"><span>See More</span><span class="material-symbols-outlined text-[14px]">open_in_full</span></button>` : ''}
+                          <button type="button" onclick="navigate('cases')" class="font-mono text-mono-sm text-cyan-stack hover:underline">Browse Cases</button>
+                        </div>
                       </div>
-                    `).join('')}
-                  </div>
-                </section>
+                      <div class="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
+                        ${previewSolved.length === 0 ? `
+                          <div class="p-gutter-lg text-center text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">No cases solved yet. Jump into Train Solo to crack your first case!</div>
+                        ` : previewSolved.map(c => `
+                          <div class="px-gutter-lg py-gutter-md flex items-center justify-between gap-gutter-md hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container-low">
+                            <div class="min-w-0">
+                              <div class="flex items-center gap-2">
+                                <span class="px-1.5 py-0.5 rounded border font-mono text-[10px] ${studioDiffBadgeClasses(c.difficulty)}">${c.difficulty}</span>
+                                <span class="font-title text-body-md truncate">${escapeHtml(c.title)}</span>
+                              </div>
+                              <div class="font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5">Solved ${escapeHtml(c.solvedAt || 'Recently')} · +${c.xp} XP${c.language ? ` · ${escapeHtml(c.language)}` : ''}</div>
+                            </div>
+                            <button type="button" onclick="openCaseOverview('${c.id}')" class="shrink-0 px-gutter-sm py-1 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-xs text-cyan-stack hover:border-cyan-stack">View</button>
+                          </div>
+                        `).join('')}
+                      </div>
+                    </section>
 
-                <section class="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline overflow-hidden">
-                  <div class="px-gutter-lg py-gutter-md border-b border-light-outline dark:border-dark-outline bg-light-surface-container-low dark:bg-dark-surface-container-low flex items-center justify-between">
-                    <h2 class="font-headline text-headline-md">Recent Party Battles</h2>
-                    <button type="button" onclick="navigate('party-hub')" class="font-mono text-mono-sm text-purple-boss hover:underline">Party Hub →</button>
-                  </div>
-                  <div class="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
-                    ${(db.party.history || []).map(h => `
-                      <div class="px-gutter-lg py-gutter-md flex items-center justify-between gap-gutter-md font-mono text-mono-sm">
-                        <div class="min-w-0">
-                          <div class="flex items-center gap-2">
-                            <span class="px-1.5 py-0.5 rounded text-[10px] font-bold ${h.result === 'WIN' ? 'bg-emerald-heap/15 text-emerald-heap border border-emerald-heap/40' : 'bg-crimson-leak/15 text-crimson-leak border border-crimson-leak/40'}">${escapeHtml(h.result)}</span>
-                            <span class="font-sans font-semibold text-body-md truncate">${escapeHtml(h.caseTitle)}</span>
-                          </div>
-                          <div class="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5">${escapeHtml(h.mode)} · ${escapeHtml(h.team)} · ${escapeHtml(h.duration)} · ${escapeHtml(h.when)}</div>
+                    <section class="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline overflow-hidden">
+                      <div class="px-gutter-lg py-gutter-md border-b border-light-outline dark:border-dark-outline bg-light-surface-container-low dark:bg-dark-surface-container-low flex items-center justify-between gap-2">
+                        <div class="flex items-center gap-2">
+                          <h2 class="font-headline text-headline-md">Recent Party Battles</h2>
+                          <span class="px-2 py-0.5 rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high font-mono text-[11px] text-purple-boss tabular-nums">${partyTotal}</span>
                         </div>
-                        <span class="shrink-0 font-semibold tabular-nums ${h.result === 'WIN' ? 'text-emerald-heap' : 'text-crimson-leak'}">${escapeHtml(h.delta)}</span>
+                        <div class="flex items-center gap-3">
+                          ${partyTotal > 0 ? `<button type="button" onclick="openStatsPartyModal()" class="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-purple-boss/60 font-mono text-[11px] text-purple-boss hover:border-purple-boss"><span>See More</span><span class="material-symbols-outlined text-[14px]">open_in_full</span></button>` : ''}
+                          <button type="button" onclick="navigate('party-hub')" class="font-mono text-mono-sm text-purple-boss hover:underline">Party Hub →</button>
+                        </div>
                       </div>
-                    `).join('')}
-                  </div>
-                </section>
+                      <div class="divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
+                        ${previewParty.length === 0 ? `
+                          <div class="p-gutter-lg text-center text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">No party battles recorded yet. Challenge friends in Party Hub!</div>
+                        ` : previewParty.map(h => `
+                          <div class="px-gutter-lg py-gutter-md flex items-center justify-between gap-gutter-md font-mono text-mono-sm">
+                            <div class="min-w-0">
+                              <div class="flex items-center gap-2">
+                                <span class="px-1.5 py-0.5 rounded text-[10px] font-bold ${h.result === 'WIN' ? 'bg-emerald-heap/15 text-emerald-heap border border-emerald-heap/40' : 'bg-crimson-leak/15 text-crimson-leak border border-crimson-leak/40'}">${escapeHtml(h.result)}</span>
+                                <span class="font-sans font-semibold text-body-md truncate">${escapeHtml(h.caseTitle)}</span>
+                              </div>
+                              <div class="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5">${escapeHtml(h.mode)} · ${escapeHtml(h.team)} · ${escapeHtml(h.duration)} · ${escapeHtml(h.when)}</div>
+                            </div>
+                            <span class="shrink-0 font-semibold tabular-nums ${h.result === 'WIN' ? 'text-emerald-heap' : 'text-crimson-leak'}">${escapeHtml(h.delta)}</span>
+                          </div>
+                        `).join('')}
+                      </div>
+                    </section>
+                  `;
+                })()}
               </div>
             </div>
           </main>
@@ -8320,16 +8846,16 @@
               <div class="flex items-center gap-gutter-sm">
                 <div class="relative flex items-center">
                   <span class="material-symbols-outlined absolute left-2.5 text-title-md text-light-on-surface-variant dark:text-dark-on-surface-variant" aria-hidden="true">search</span>
-                  <input type="search" value="${escapeHtml(state.lessonListSearchDraft)}" oninput="state.lessonListSearchDraft=this.value;" onkeydown="if(event.key==='Enter'){ event.preventDefault(); executeLessonListSearch(); }" placeholder="Search lessons..." class="pl-9 pr-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-body-sm" />
+                  <input type="search" value="${escapeHtml(state.lessonListSearchDraft)}" oninput="state.lessonListSearchDraft=this.value; state.lessonsSearch=this.value; if(window.caLazy){ window.caLazy.debouncedReload('lessons', 300); }" onkeydown="if(event.key==='Enter'){ event.preventDefault(); state.lessonsSearch=state.lessonListSearchDraft; state.lessonListSearch=state.lessonListSearchDraft; if(window.caLazy){ window.caLazy.fetchPage('lessons', { reset: true }); } else { executeLessonListSearch(); } }" placeholder="Search lessons..." class="pl-9 pr-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-body-sm" />
                 </div>
-                <button type="button" onclick="executeLessonListSearch()" class="px-gutter-md py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm">Search</button>
+                <button type="button" onclick="state.lessonsSearch=state.lessonListSearchDraft; state.lessonListSearch=state.lessonListSearchDraft; if(window.caLazy){ window.caLazy.fetchPage('lessons', { reset: true }); } else { executeLessonListSearch(); }" class="px-gutter-md py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm">Search</button>
               </div>
             </div>
 
             <div class="flex flex-wrap items-center justify-between gap-gutter-sm">
               <div class="flex items-center gap-gutter-xs">
                 ${['All', 'EASY', 'MEDIUM', 'HARD'].map(diff => `
-                  <button type="button" onclick="state.lessonListDiffFilter='${diff}'; renderApp();" class="px-gutter-md py-gutter-xs rounded font-mono text-mono-sm ${state.lessonListDiffFilter === diff ? 'bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container border border-indigo-signal/50' : 'bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline text-light-on-surface-variant dark:text-dark-on-surface-variant'}">${diff}</button>
+                  <button type="button" onclick="state.lessonListDiffFilter='${diff}'; state.lessonsDifficulty='${diff}'; if(window.caLazy){ window.caLazy.fetchPage('lessons', { reset: true }); } else { renderApp(); }" class="px-gutter-md py-gutter-xs rounded font-mono text-mono-sm ${state.lessonListDiffFilter === diff ? 'bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container border border-indigo-signal/50' : 'bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline text-light-on-surface-variant dark:text-dark-on-surface-variant'}">${diff}</button>
                 `).join('')}
               </div>
               ${q ? `<button type="button" onclick="clearLessonListSearch()" class="font-mono text-mono-sm text-cyan-stack underline">Clear search "${escapeHtml(state.lessonListSearch)}"</button>` : ''}
@@ -8392,6 +8918,7 @@
                   </article>
                 `;
               }).join('')}
+              ${renderLazySentinel('lessons', 'lessons')}
             </section>
           </main>
         </div>
@@ -8589,6 +9116,35 @@
                     <div class="text-light-on-surface dark:text-dark-on-surface font-semibold mt-0.5">${escapeHtml(c.creator)}</div>
                   </div>
                 </div>
+
+                ${(() => {
+                  const lim = c.suiteTimeLimits || { basic: 50, complex: 150, random: 100 };
+                  const basicCount = (c.tests || []).filter((t) => t.suite === 'Basic').length;
+                  const complexCount = (c.tests || []).filter((t) => t.suite === 'Complex').length;
+                  const randomCount = (c.tests || []).filter((t) => t.suite === 'Random').length;
+                  return `
+                    <div class="pt-gutter-md border-t border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2">
+                      <div class="flex items-center justify-between font-mono text-[11px]">
+                        <span class="text-cyan-stack uppercase">Test Suites &amp; Max Performance Budgets</span>
+                        <span class="text-light-on-surface-variant dark:text-dark-on-surface-variant">${c.testGeneratorCode ? 'Dynamic @codearena/testkit' : 'Standard Suite'}</span>
+                      </div>
+                      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 font-mono text-[12px]">
+                        <div class="rounded px-3 py-2 bg-emerald-heap/5 border border-emerald-heap/30 flex items-center justify-between">
+                          <span class="text-emerald-heap font-semibold">Basic (${basicCount})</span>
+                          <span class="text-light-on-surface-variant dark:text-dark-on-surface-variant">≤ ${lim.basic}ms</span>
+                        </div>
+                        <div class="rounded px-3 py-2 bg-cyan-stack/5 border border-cyan-stack/30 flex items-center justify-between">
+                          <span class="text-cyan-stack font-semibold">Complex (${complexCount})</span>
+                          <span class="text-light-on-surface-variant dark:text-dark-on-surface-variant">≤ ${lim.complex}ms</span>
+                        </div>
+                        <div class="rounded px-3 py-2 bg-amber-ai/5 border border-amber-ai/30 flex items-center justify-between">
+                          <span class="text-amber-ai font-semibold">Random (${randomCount})</span>
+                          <span class="text-light-on-surface-variant dark:text-dark-on-surface-variant">≤ ${lim.random}ms</span>
+                        </div>
+                      </div>
+                    </div>
+                  `;
+                })()}
               </section>
             </div>
 
@@ -8939,57 +9495,50 @@
                 </div>
               </div>
 
-              <!-- Simulation Row 2: Call Stack & Heap Memory Graph Section -->
-              <div class="grid grid-cols-1 lg:grid-cols-12 gap-gutter-md">
-                <div class="lg:col-span-4 rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-md flex flex-col gap-gutter-sm">
-                  <span class="font-mono text-mono-sm text-cyan-stack">CALL STACK (${snap.callStack.length} ${snap.callStack.length === 1 ? 'FRAME' : 'FRAMES'})</span>
-                  ${window.CodeArenaVisualizer ? window.CodeArenaVisualizer.renderStackAndVars(snap) : ''}
+              <!-- Simulation Row 2: Live Variables, Call Stack & Heap Visualizer -->
+              <div class="grid grid-cols-1 lg:grid-cols-12 gap-gutter-md items-start">
+                <div class="lg:col-span-5 min-w-0 flex flex-col gap-gutter-md">
+                  <div class="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-md flex flex-col gap-gutter-sm overflow-x-auto">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <span class="font-mono text-mono-sm text-emerald-heap">VARIABLES · STEP ${stepIdx + 1}/${trace.length}</span>
+                      <span class="font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">Line ${snap.line || 1}</span>
+                    </div>
+                    ${window.CodeArenaVisualizer ? window.CodeArenaVisualizer.renderVariableDebugger(snap) : '<p class="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Run code to inspect variables.</p>'}
+                  </div>
+
+                  <div class="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-md flex flex-col gap-gutter-sm overflow-x-auto">
+                    <span class="font-mono text-mono-sm text-cyan-stack">CALL STACK (${(snap.callStack || []).length} ${(snap.callStack || []).length === 1 ? 'FRAME' : 'FRAMES'})</span>
+                    ${window.CodeArenaVisualizer ? window.CodeArenaVisualizer.renderStackAndVars(snap) : ''}
+                  </div>
                 </div>
 
-                <div class="lg:col-span-8 rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-md flex flex-col justify-between gap-gutter-md">
-                  <div class="flex items-center justify-between">
-                    <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">HEAP &amp; POINTER GRAPH · STEP ${stepIdx + 1}/${trace.length}</span>
-                    <span class="px-gutter-sm py-gutter-xs rounded-sm ${isClean ? 'bg-light-primary-container dark:bg-dark-primary-container text-emerald-heap border border-emerald-heap' : 'bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container border border-crimson-leak'} font-mono text-mono-sm inline-flex items-center gap-gutter-xs">
-                      <span class="material-symbols-outlined text-label-sm" aria-hidden="true">${isClean ? 'check_circle' : 'warning'}</span>
-                      <span>${isClean ? '0 LEAKS' : 'MEMORY LEAK'}</span>
+                <div class="lg:col-span-7 min-w-0 rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-md flex flex-col justify-between gap-gutter-md overflow-x-auto">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">MEMORY &amp; OBJECT GRAPH · STEP ${stepIdx + 1}/${trace.length}</span>
+                    <span class="px-gutter-sm py-0.5 rounded-sm ${(snap.heap || []).length === 0 || isClean ? 'bg-light-primary-container dark:bg-dark-primary-container text-emerald-heap border border-emerald-heap/60' : 'bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container border border-crimson-leak'} font-mono text-[11px] inline-flex items-center gap-1 shrink-0">
+                      <span class="material-symbols-outlined text-label-sm" aria-hidden="true">${(snap.heap || []).length === 0 || isClean ? 'check_circle' : 'warning'}</span>
+                      <span>${(snap.heap || []).length === 0 ? 'SIMPLE VALUES' : isClean ? 'CLEAN MEMORY' : 'MEMORY LEAK'}</span>
                     </span>
                   </div>
 
-                  <div class="flex flex-wrap items-center justify-center gap-gutter-sm py-gutter-md font-mono text-mono-sm">
-                    ${snap.heap.length === 0 ? `
-                      <div class="px-gutter-md py-gutter-sm rounded bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                        Empty Heap (0 active nodes)
+                  <div class="min-h-[140px] flex items-center justify-center py-gutter-sm overflow-x-auto">
+                    ${(snap.heap || []).length === 0 ? `
+                      <div class="px-gutter-md py-gutter-sm rounded bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant text-center">
+                        This step uses simple values (numbers, text, booleans) — inspect them in the <strong>Variables</strong> panel on the left.
                       </div>
-                    ` : snap.heap.map((node, nIdx) => {
-                      const isLeakedNode = node.status === 'leaked';
-                      const isFreedNode = node.status === 'freed';
-                      const isActiveNode = node.status === 'active';
-                      return `
-                        ${nIdx > 0 ? (isLeakedNode
-                          ? '<div class="w-6 border-t-2 border-dashed border-crimson-leak"></div>'
-                          : '<span class="material-symbols-outlined text-emerald-heap">east</span>') : ''}
-                        <div class="rounded ${
-                          isLeakedNode
-                            ? 'bg-light-error-container dark:bg-dark-error-container border border-crimson-leak text-light-on-error-container dark:text-dark-on-error-container'
-                            : isFreedNode
-                            ? 'bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline opacity-50'
-                            : isActiveNode
-                            ? 'bg-light-primary-container dark:bg-dark-primary-container border-2 border-indigo-signal'
-                            : 'bg-light-surface-container-low dark:bg-dark-surface-container-low border border-emerald-heap'
-                        } px-gutter-sm py-gutter-xs">
-                          <div class="${isLeakedNode ? '' : isActiveNode ? 'text-cyan-stack' : 'text-emerald-heap'}">${node.label}</div>
-                          <div>val: ${node.val}</div>
-                          <div class="text-[11px] opacity-80">next: ${node.next}</div>
-                        </div>
-                      `;
-                    }).join('')}
+                    ` : (window.CodeArenaVisualizer && typeof window.CodeArenaVisualizer.renderHeapGraph === 'function'
+                      ? window.CodeArenaVisualizer.renderHeapGraph(snap)
+                      : '')}
                   </div>
 
-                  <div class="flex items-center justify-between">
-                    <span class="text-label-sm ${isClean ? 'text-emerald-heap' : 'text-crimson-leak'}">
-                      ${isClean ? 'Verified: 0 leaks detected' : 'Bug active: pointer still unsevered'}
+                  <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-light-outline-variant dark:border-dark-outline-variant">
+                    <span class="text-label-sm ${(snap.heap || []).length === 0 || isClean ? 'text-emerald-heap' : 'text-crimson-leak'}">
+                      ${(snap.heap || []).length === 0 ? 'Step executed cleanly' : isClean ? 'Verified: 0 memory leaks detected' : 'Leak detected in current step'}
                     </span>
-                    <button type="button" onclick="simulateLessonFix()" class="px-gutter-sm py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-amber-ai text-amber-ai font-mono text-mono-sm hover:opacity-90">Simulate Fix</button>
+                    <div class="flex items-center gap-2">
+                      <button type="button" onclick="state.lessonStep=Math.max(0, state.lessonStep-1); renderApp();" ${stepIdx === 0 ? 'disabled' : ''} class="px-2.5 py-1 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-[11px] ${stepIdx === 0 ? 'opacity-40 cursor-not-allowed' : 'hover:border-indigo-signal'}">Prev</button>
+                      <button type="button" onclick="state.lessonStep=Math.min(${Math.max(0, trace.length - 1)}, state.lessonStep+1); renderApp();" ${stepIdx >= trace.length - 1 ? 'disabled' : ''} class="px-2.5 py-1 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-[11px] ${stepIdx >= trace.length - 1 ? 'opacity-40 cursor-not-allowed' : 'hover:border-indigo-signal'}">Next</button>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -9010,6 +9559,7 @@
           existing.description = d.description;
           existing.starterCode = d.starterCode;
           existing.solutionCode = d.solutionCode;
+          existing.randomTestConfig = d.randomTestConfig ? JSON.parse(JSON.stringify(d.randomTestConfig)) : null;
         }
         saveDB();
         showToast('Case Updated ✓');
@@ -9031,6 +9581,7 @@
         crimeScene: true,
         visibility: d.visibility,
         inviteCode: d.inviteCode,
+        randomTestConfig: d.randomTestConfig ? JSON.parse(JSON.stringify(d.randomTestConfig)) : null,
         solversCount: 1,
         passRate: 100,
         status: 'UNSOLVED',
@@ -9064,32 +9615,50 @@
           state.draftNewCase.description = target.description;
           state.draftNewCase.starterCode = target.starterCode;
           state.draftNewCase.solutionCode = target.solutionCode;
+          state.draftNewCase.randomTestConfig = target.randomTestConfig
+            ? JSON.parse(JSON.stringify(target.randomTestConfig))
+            : {
+                enabled: false,
+                count: 5,
+                timeLimitMs: 50,
+                seed: '',
+                args: [{ name: 'nums', type: 'int_array', min: 1, max: 100, minLength: 2, maxLength: 8, unique: false, sorted: false }],
+              };
         }
       }
+      if (!state.draftNewCase.randomTestConfig) {
+        state.draftNewCase.randomTestConfig = {
+          enabled: false,
+          count: 5,
+          timeLimitMs: 50,
+          seed: '',
+          args: [{ name: 'nums', type: 'int_array', min: 1, max: 100, minLength: 2, maxLength: 8, unique: false, sorted: false }],
+        };
+      }
       const d = state.draftNewCase;
+      const rc = d.randomTestConfig;
 
       return `
         <div class="min-h-[1024px] relative flex flex-col z-10">
           <header class="sticky top-0 z-30 border-b border-light-outline dark:border-dark-outline bg-light-surface-container dark:bg-dark-surface-container">
-            <div class="max-w-7xl mx-auto px-page-margin h-14 flex items-center justify-between gap-gutter-md">
-              <div class="flex items-center gap-gutter-md">
-                <a href="#studio" onclick="event.preventDefault(); navigate('studio');" class="inline-flex items-center gap-gutter-xs text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface font-label text-label-sm">
+            <div class="max-w-7xl mx-auto px-3 sm:px-page-margin py-2 min-h-14 flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2 sm:gap-gutter-md min-w-0">
+                <a href="#studio" onclick="event.preventDefault(); navigate('studio');" class="inline-flex items-center gap-1 text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface font-label text-label-sm shrink-0">
                   <span class="material-symbols-outlined text-title-md" aria-hidden="true">arrow_back</span>
-                  <span data-design-text-token="label-sm">Creator Studio</span>
+                  <span class="hidden sm:inline">Studio</span>
                 </a>
-                <div class="h-4 w-px bg-light-outline dark:bg-dark-outline" aria-hidden="true"></div>
-                <h1 data-design-text-token="title-md" class="font-title text-title-md">${isEdit ? 'Edit Case' : 'Create New Case'}</h1>
-                <span class="px-gutter-sm py-gutter-xs rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high font-mono text-mono-sm text-cyan-stack">${isEdit ? 'PUBLISHED' : 'DRAFT'}</span>
+                <div class="h-4 w-px bg-light-outline dark:bg-dark-outline shrink-0" aria-hidden="true"></div>
+                <h1 data-design-text-token="title-md" class="font-title text-title-md truncate">${isEdit ? 'Edit Challenge' : 'Create Challenge'}</h1>
               </div>
 
-              <div class="flex items-center gap-gutter-sm">
-                <button type="button" onclick="state.createVerified=true; showToast('Verified Graph & Tests (14.2ms)'); renderApp();" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-label text-label-sm">
+              <div class="flex flex-wrap items-center gap-2 shrink-0">
+                <button type="button" onclick="state.createVerified=true; showToast('Tests checked ✓'); renderApp();" class="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-label text-label-sm">
                   <span class="material-symbols-outlined text-label-sm" aria-hidden="true">play_arrow</span>
-                  <span data-design-text-token="label-sm">Verify Graph &amp; Tests</span>
+                  <span>Test</span>
                 </button>
-                <button type="button" onclick="handlePublishCase(${isEdit})" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm">
+                <button type="button" onclick="handlePublishCase(${isEdit})" class="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm">
                   <span class="material-symbols-outlined text-label-sm" aria-hidden="true">publish</span>
-                  <span data-design-text-token="label-sm">${isEdit ? 'Save Changes' : 'Publish Case'}</span>
+                  <span>${isEdit ? 'Save' : 'Publish'}</span>
                 </button>
               </div>
             </div>
@@ -9188,20 +9757,106 @@
                   <button type="button" onclick="state.createTestTab='random'; renderApp();" class="px-gutter-md py-gutter-xs rounded ${state.createTestTab==='random' ? 'bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container' : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'} font-mono text-mono-sm">Random (System)</button>
                 </div>
 
-                <div class="rounded bg-light-surface-container-low dark:bg-dark-surface-container-low border ${state.createTestTab==='random' ? 'border-amber-ai' : 'border-light-outline dark:border-dark-outline'} p-gutter-sm grid grid-cols-1 md:grid-cols-3 gap-gutter-sm">
-                  <label class="flex flex-col gap-gutter-xs">
-                    <span class="font-mono text-mono-sm ${state.createTestTab==='random' ? 'text-amber-ai' : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'}">${state.createTestTab==='random' ? 'System Cases Count' : 'Input Data'}</span>
-                    <input type="text" value="${state.createTestTab==='basic' ? d.basicInput : state.createTestTab==='complex' ? d.complexInput : d.randomCount}" oninput="updateDraftTestField('input', this.value)" class="rounded px-gutter-sm py-gutter-xs bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-mono-sm" />
-                  </label>
-                  <label class="flex flex-col gap-gutter-xs">
-                    <span class="font-mono text-mono-sm ${state.createTestTab==='random' ? 'text-amber-ai' : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'}">${state.createTestTab==='random' ? 'Max Node Count' : 'Expected Output'}</span>
-                    <input type="text" value="${state.createTestTab==='basic' ? d.basicExpected : state.createTestTab==='complex' ? d.complexExpected : d.randomNodes}" oninput="updateDraftTestField('expected', this.value)" class="rounded px-gutter-sm py-gutter-xs bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-mono-sm" />
-                  </label>
-                  <label class="flex flex-col gap-gutter-xs">
-                    <span class="font-mono text-mono-sm ${state.createTestTab==='random' ? 'text-amber-ai' : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'}">${state.createTestTab==='random' ? 'Expected Runtime' : 'Time Limit (ms)'}</span>
-                    <input type="text" value="${state.createTestTab==='basic' ? d.basicLimit : state.createTestTab==='complex' ? d.complexLimit : d.randomLimit}" oninput="updateDraftTestField('limit', this.value)" class="rounded px-gutter-sm py-gutter-xs bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-mono-sm" />
-                  </label>
-                </div>
+                ${state.createTestTab === 'random' ? `
+                  <div class="rounded bg-light-surface-container-low dark:bg-dark-surface-container-low border border-amber-ai/60 p-gutter-md flex flex-col gap-gutter-md">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <label class="inline-flex items-center gap-2 cursor-pointer">
+                        <input type="checkbox" ${rc.enabled ? 'checked' : ''} onchange="state.draftNewCase.randomTestConfig.enabled=this.checked; renderApp();" class="rounded border-light-outline dark:border-dark-outline text-indigo-signal" />
+                        <span class="font-title text-title-sm text-amber-ai">Enable Dynamic Random Test Generator</span>
+                      </label>
+                      <button type="button" onclick="state.randomTestPreview = window.CodeArenaRandomTests ? window.CodeArenaRandomTests.generateRandomTestCases({...state.draftNewCase.randomTestConfig, enabled: true}).slice(0, 3) : []; renderApp();" class="px-2.5 py-1 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-cyan-stack text-cyan-stack font-mono text-[11px] hover:opacity-90">
+                        Preview Random Inputs
+                      </button>
+                    </div>
+
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-gutter-sm">
+                      <label class="flex flex-col gap-1">
+                        <span class="font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">Random Cases Count (1–50)</span>
+                        <input type="number" min="1" max="50" value="${rc.count || 5}" oninput="state.draftNewCase.randomTestConfig.count=Math.max(1, Math.min(50, Number(this.value)||5))" class="rounded px-2.5 py-1.5 bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-mono-sm" />
+                      </label>
+                      <label class="flex flex-col gap-1">
+                        <span class="font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">Max Time Limit (ms)</span>
+                        <input type="number" min="10" max="2000" value="${rc.timeLimitMs || 50}" oninput="state.draftNewCase.randomTestConfig.timeLimitMs=Math.max(10, Math.min(2000, Number(this.value)||50))" class="rounded px-2.5 py-1.5 bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-mono-sm" />
+                      </label>
+                      <label class="flex flex-col gap-1">
+                        <span class="font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">Seed (optional, blank = fresh)</span>
+                        <input type="text" value="${escapeHtml(rc.seed || '')}" placeholder="e.g. stress-42" oninput="state.draftNewCase.randomTestConfig.seed=this.value" class="rounded px-2.5 py-1.5 bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-mono-sm" />
+                      </label>
+                    </div>
+
+                    <div class="flex flex-col gap-2">
+                      <div class="flex items-center justify-between">
+                        <span class="font-mono text-[11px] uppercase text-cyan-stack">Input Arguments Structure</span>
+                        <button type="button" onclick="state.draftNewCase.randomTestConfig.args.push({name:'arg'+(state.draftNewCase.randomTestConfig.args.length+1),type:'int',min:0,max:100,minLength:1,maxLength:8,unique:false,sorted:false}); renderApp();" class="px-2 py-0.5 rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-mono text-[11px]">
+                          + Add Argument
+                        </button>
+                      </div>
+                      ${(rc.args || []).map((arg, idx) => `
+                        <div class="rounded bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline p-2.5 flex flex-col gap-2">
+                          <div class="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                            <input type="text" value="${escapeHtml(arg.name || '')}" placeholder="Param name" oninput="state.draftNewCase.randomTestConfig.args[${idx}].name=this.value" class="sm:col-span-4 rounded px-2 py-1 bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-[12px]" />
+                            <select onchange="state.draftNewCase.randomTestConfig.args[${idx}].type=this.value; if(this.value==='object' && !state.draftNewCase.randomTestConfig.args[${idx}].fields){state.draftNewCase.randomTestConfig.args[${idx}].fields=[{name:'id',type:'int',min:1,max:100}];} renderApp();" class="sm:col-span-5 rounded px-2 py-1 bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-[12px]">
+                              <option value="int" ${arg.type==='int'?'selected':''}>Integer (int)</option>
+                              <option value="float" ${arg.type==='float'?'selected':''}>Decimal (float)</option>
+                              <option value="string" ${arg.type==='string'?'selected':''}>String (text)</option>
+                              <option value="boolean" ${arg.type==='boolean'?'selected':''}>Boolean (true/false)</option>
+                              <option value="int_array" ${arg.type==='int_array'?'selected':''}>Integer Array (int[])</option>
+                              <option value="string_array" ${arg.type==='string_array'?'selected':''}>String Array (string[])</option>
+                              <option value="object" ${arg.type==='object'?'selected':''}>Object (JSON keys)</option>
+                            </select>
+                            <button type="button" onclick="state.draftNewCase.randomTestConfig.args.splice(${idx}, 1); renderApp();" class="sm:col-span-3 px-2 py-1 rounded border border-crimson-leak/70 text-crimson-leak font-mono text-[11px]">Remove</button>
+                          </div>
+
+                          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-[11px]">
+                            ${['int','float','int_array'].includes(arg.type) ? `
+                              <label class="flex flex-col gap-0.5"><span>Min</span><input type="number" value="${arg.min ?? 0}" oninput="state.draftNewCase.randomTestConfig.args[${idx}].min=Number(this.value)" class="rounded px-2 py-1 bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline" /></label>
+                              <label class="flex flex-col gap-0.5"><span>Max</span><input type="number" value="${arg.max ?? 100}" oninput="state.draftNewCase.randomTestConfig.args[${idx}].max=Number(this.value)" class="rounded px-2 py-1 bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline" /></label>
+                            ` : ''}
+                            ${['string','int_array','string_array'].includes(arg.type) ? `
+                              <label class="flex flex-col gap-0.5"><span>Min Len</span><input type="number" min="0" value="${arg.minLength ?? 1}" oninput="state.draftNewCase.randomTestConfig.args[${idx}].minLength=Number(this.value)" class="rounded px-2 py-1 bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline" /></label>
+                              <label class="flex flex-col gap-0.5"><span>Max Len</span><input type="number" min="1" value="${arg.maxLength ?? 8}" oninput="state.draftNewCase.randomTestConfig.args[${idx}].maxLength=Number(this.value)" class="rounded px-2 py-1 bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline" /></label>
+                            ` : ''}
+                            ${['string','string_array'].includes(arg.type) ? `
+                              <label class="col-span-2 flex flex-col gap-0.5"><span>Charset</span><input type="text" value="${escapeHtml(arg.charset || 'abcdefghijklmnopqrstuvwxyz')}" oninput="state.draftNewCase.randomTestConfig.args[${idx}].charset=this.value" class="rounded px-2 py-1 bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline" /></label>
+                            ` : ''}
+                            ${['int_array','string_array'].includes(arg.type) ? `
+                              <label class="inline-flex items-center gap-1.5 pt-2"><input type="checkbox" ${arg.unique?'checked':''} onchange="state.draftNewCase.randomTestConfig.args[${idx}].unique=this.checked" /><span>Unique</span></label>
+                              <label class="inline-flex items-center gap-1.5 pt-2"><input type="checkbox" ${arg.sorted?'checked':''} onchange="state.draftNewCase.randomTestConfig.args[${idx}].sorted=this.checked" /><span>Sorted</span></label>
+                            ` : ''}
+                            ${arg.type === 'object' ? `
+                              <label class="col-span-2 sm:col-span-4 flex flex-col gap-0.5">
+                                <span>Object Fields JSON (array of {name, type, min, max})</span>
+                                <input type="text" value="${escapeHtml(JSON.stringify(arg.fields || []))}" onchange="try{state.draftNewCase.randomTestConfig.args[${idx}].fields=JSON.parse(this.value);}catch{showToast('Invalid JSON for object fields');}" class="rounded px-2 py-1 bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline" />
+                              </label>
+                            ` : ''}
+                          </div>
+                        </div>
+                      `).join('')}
+                    </div>
+
+                    ${Array.isArray(state.randomTestPreview) && state.randomTestPreview.length > 0 ? `
+                      <div class="rounded bg-light-surface dark:bg-dark-surface border border-cyan-stack/40 p-2.5 flex flex-col gap-1 font-mono text-[11px]">
+                        <span class="text-cyan-stack uppercase">Sample Generated Inputs</span>
+                        ${state.randomTestPreview.map(pt => `<div class="truncate text-light-on-surface-variant dark:text-dark-on-surface-variant">${escapeHtml(pt.name)}: ${escapeHtml(pt.inputDisplay)} (${pt.timeLimitMs}ms max)</div>`).join('')}
+                      </div>
+                    ` : ''}
+                  </div>
+                ` : `
+                  <div class="rounded bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline p-gutter-sm grid grid-cols-1 md:grid-cols-3 gap-gutter-sm">
+                    <label class="flex flex-col gap-gutter-xs">
+                      <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Input Data</span>
+                      <input type="text" value="${state.createTestTab==='basic' ? d.basicInput : d.complexInput}" oninput="updateDraftTestField('input', this.value)" class="rounded px-gutter-sm py-gutter-xs bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-mono-sm" />
+                    </label>
+                    <label class="flex flex-col gap-gutter-xs">
+                      <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Expected Output</span>
+                      <input type="text" value="${state.createTestTab==='basic' ? d.basicExpected : d.complexExpected}" oninput="updateDraftTestField('expected', this.value)" class="rounded px-gutter-sm py-gutter-xs bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-mono-sm" />
+                    </label>
+                    <label class="flex flex-col gap-gutter-xs">
+                      <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Time Limit (ms)</span>
+                      <input type="text" value="${state.createTestTab==='basic' ? d.basicLimit : d.complexLimit}" oninput="updateDraftTestField('limit', this.value)" class="rounded px-gutter-sm py-gutter-xs bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-mono-sm" />
+                    </label>
+                  </div>
+                `}
               </div>
             </section>
           </main>
@@ -9544,24 +10199,67 @@
       }
 
       // 0. Party Hub Big Centered Case Selection Modal
+      if (state.statsModal === 'solved' || state.statsModal === 'party') {
+        const isSolved = state.statsModal === 'solved';
+        const storeKey = isSolved ? 'statsSolvedModal' : 'statsPartyModal';
+        const st = window.caLazy && window.caLazy.stores ? window.caLazy.stores[storeKey] : { items: [], total: 0, loading: false, hasMore: false };
+        const listItems = st.items || [];
+        root.innerHTML = `
+          <div class="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4" onclick="if(event.target===this){ closeStatsModal(); }">
+            <div role="dialog" aria-modal="true" aria-label="${isSolved ? 'All Recent Solved Cases' : 'All Recent Party Battles'}" class="w-[94vw] max-w-4xl max-h-[86vh] rounded-md bg-light-surface-container dark:bg-dark-surface-container border ${isSolved ? 'border-cyan-stack' : 'border-purple-boss'} shadow-2xl flex flex-col overflow-hidden">
+              <div class="px-gutter-lg py-gutter-md border-b border-light-outline dark:border-dark-outline bg-light-surface-container-low dark:bg-dark-surface-container-low flex items-center justify-between gap-gutter-md shrink-0">
+                <div class="flex items-center gap-gutter-sm">
+                  <span class="material-symbols-outlined ${isSolved ? 'text-emerald-heap' : 'text-purple-boss'} text-headline-md" aria-hidden="true">${isSolved ? 'task_alt' : 'swords'}</span>
+                  <div>
+                    <h2 class="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">${isSolved ? 'All Recent Solved Cases' : 'All Recent Party Battles'}</h2>
+                    <p class="font-mono text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">Showing ${listItems.length} of ${st.total || listItems.length} ${isSolved ? 'solved cases' : 'party battles'} · Scroll to load more</p>
+                  </div>
+                </div>
+                <button type="button" onclick="closeStatsModal()" aria-label="Close modal" class="w-8 h-8 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high inline-flex items-center justify-center">
+                  <span class="material-symbols-outlined text-title-md">close</span>
+                </button>
+              </div>
+
+              <div data-ca-scroll-root="${storeKey}" class="p-gutter-lg overflow-y-auto flex-1 flex flex-col divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
+                ${listItems.length === 0 && !st.loading ? `
+                  <div class="py-12 text-center text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    ${isSolved ? 'No solved cases found yet.' : 'No party battles recorded yet.'}
+                  </div>
+                ` : isSolved ? listItems.map(c => `
+                  <div class="py-3 flex items-center justify-between gap-gutter-md hover:bg-light-surface-container-low/60 dark:hover:bg-dark-surface-container-low/60 px-2 rounded">
+                    <div class="min-w-0">
+                      <div class="flex items-center gap-2">
+                        <span class="px-1.5 py-0.5 rounded border font-mono text-[10px] ${studioDiffBadgeClasses(c.difficulty)}">${c.difficulty}</span>
+                        <span class="font-title text-body-md truncate">${escapeHtml(c.title)}</span>
+                      </div>
+                      <div class="font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5">Solved ${escapeHtml(c.solvedAt || 'Recently')} · +${c.xp} XP${c.language ? ` · ${escapeHtml(c.language)}` : ''}</div>
+                    </div>
+                    <button type="button" onclick="closeStatsModal(); openCaseOverview('${c.id}')" class="shrink-0 px-3 py-1 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-xs text-cyan-stack hover:border-cyan-stack">View Case</button>
+                  </div>
+                `).join('') : listItems.map(h => `
+                  <div class="py-3 flex items-center justify-between gap-gutter-md font-mono text-mono-sm px-2 rounded hover:bg-light-surface-container-low/60 dark:hover:bg-dark-surface-container-low/60">
+                    <div class="min-w-0">
+                      <div class="flex items-center gap-2">
+                        <span class="px-1.5 py-0.5 rounded text-[10px] font-bold ${h.result === 'WIN' ? 'bg-emerald-heap/15 text-emerald-heap border border-emerald-heap/40' : 'bg-crimson-leak/15 text-crimson-leak border border-crimson-leak/40'}">${escapeHtml(h.result)}</span>
+                        <span class="font-sans font-semibold text-body-md truncate">${escapeHtml(h.caseTitle)}</span>
+                      </div>
+                      <div class="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5">${escapeHtml(h.mode)} · ${escapeHtml(h.team)} · ${escapeHtml(h.duration)} · ${escapeHtml(h.when)}</div>
+                    </div>
+                    <span class="shrink-0 font-semibold tabular-nums ${h.result === 'WIN' ? 'text-emerald-heap' : 'text-crimson-leak'}">${escapeHtml(h.delta)}</span>
+                  </div>
+                `).join('')}
+                ${renderLazySentinel(storeKey, isSolved ? 'solved cases' : 'party battles')}
+              </div>
+            </div>
+          </div>
+        `;
+        return;
+      }
+
       if (state.partyCaseModalOpen) {
-        const searchQ = (state.partyCaseModalSearch || '').toLowerCase().trim();
-        let caseList = db.cases.filter(c => {
-          if (state.partyCaseModalDiff !== 'All' && c.difficulty !== state.partyCaseModalDiff.toUpperCase()) return false;
-          if (searchQ) {
-            const hay = `${c.title} ${c.creator} ${c.tags.join(' ')} ${c.difficulty}`.toLowerCase();
-            if (!hay.includes(searchQ)) return false;
-          }
-          return true;
-        });
-
-        if (state.partyCaseModalSort === 'Most Popular') {
-          caseList = [...caseList].sort((a, b) => b.solversCount - a.solversCount);
-        } else if (state.partyCaseModalSort === 'Newest') {
-          caseList = [...caseList].reverse();
-        }
-
-        const tempSelected = db.cases.find(c => c.id === state.partyCaseModalTempId);
+        const selectorStore = window.caLazy && window.caLazy.stores ? window.caLazy.stores.partyCaseSelector : null;
+        const caseList = selectorStore && selectorStore.loaded ? selectorStore.items : [];
+        const tempSelected = caseList.find(c => c.id === state.partyCaseModalTempId) || db.cases.find(c => c.id === state.partyCaseModalTempId);
 
         root.innerHTML = `
           <div class="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4" onclick="if(event.target===this){ closePartyCaseModal(); }">
@@ -9571,7 +10269,7 @@
                   <span class="material-symbols-outlined text-cyan-stack text-headline-md" aria-hidden="true">travel_explore</span>
                   <div>
                     <h2 class="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">Explore &amp; Select Battle Case</h2>
-                    <p class="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Click a case item below to select it for your party match.</p>
+                    <p class="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Loaded on-demand · Scroll to browse all ${selectorStore?.total || 0} cases.</p>
                   </div>
                 </div>
                 <button type="button" onclick="closePartyCaseModal()" aria-label="Close case selection modal" class="w-8 h-8 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high inline-flex items-center justify-center">
@@ -9585,8 +10283,8 @@
                   <input
                     id="party-case-modal-search"
                     type="search"
-                    value="${state.partyCaseModalSearch}"
-                    oninput="state.partyCaseModalSearch=this.value; renderModal(); setTimeout(()=>{ const el=document.getElementById('party-case-modal-search'); if(el && document.activeElement!==el){ el.focus(); try{ el.setSelectionRange(el.value.length, el.value.length); }catch(e){} } }, 0);"
+                    value="${escapeHtml(state.partyCaseModalSearch)}"
+                    oninput="state.partyCaseModalSearch=this.value; if(window.caLazy){ window.caLazy.debouncedReload('partyCaseSelector', 300); } else { renderModal(); }"
                     placeholder="Search title, tags, or @author..."
                     class="w-full rounded pl-10 pr-gutter-md py-gutter-xs bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-body-sm text-light-on-surface dark:text-dark-on-surface"
                   />
@@ -9596,7 +10294,7 @@
                   ${['All', 'Easy', 'Medium', 'Hard', 'Boss'].map(diff => `
                     <button
                       type="button"
-                      onclick="state.partyCaseModalDiff='${diff}'; renderModal();"
+                      onclick="state.partyCaseModalDiff='${diff}'; if(window.caLazy){ window.caLazy.fetchPage('partyCaseSelector', { reset: true }); } else { renderModal(); }"
                       class="px-gutter-sm py-1 rounded ${state.partyCaseModalDiff === diff ? 'bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container border border-indigo-signal' : 'bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-light-on-surface-variant dark:text-dark-on-surface-variant'} font-label text-label-sm"
                     >
                       ${diff}
@@ -9607,21 +10305,21 @@
                 <div class="md:col-span-3 flex items-center justify-end">
                   <select
                     aria-label="Sort cases"
-                    onchange="state.partyCaseModalSort=this.value; renderModal();"
+                    onchange="state.partyCaseModalSort=this.value; if(window.caLazy){ window.caLazy.fetchPage('partyCaseSelector', { reset: true }); } else { renderModal(); }"
                     class="w-full rounded px-gutter-sm py-gutter-xs bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-body-sm"
                   >
-                    <option value="Recommended" ${state.partyCaseModalSort === 'Recommended' ? 'selected' : ''}>Sort: Recommended</option>
-                    <option value="Most Popular" ${state.partyCaseModalSort === 'Most Popular' ? 'selected' : ''}>Most Popular</option>
-                    <option value="Newest" ${state.partyCaseModalSort === 'Newest' ? 'selected' : ''}>Newest</option>
+                    <option value="Newest" ${state.partyCaseModalSort === 'Newest' ? 'selected' : ''}>Sort: Newest</option>
+                    <option value="Most Solved" ${state.partyCaseModalSort === 'Most Solved' ? 'selected' : ''}>Most Popular</option>
+                    <option value="XP" ${state.partyCaseModalSort === 'XP' ? 'selected' : ''}>Highest XP</option>
                   </select>
                 </div>
               </div>
 
-              <div id="party-case-modal-list" class="p-gutter-lg overflow-y-auto flex-1 flex flex-col gap-gutter-sm">
-                ${caseList.length === 0 ? `
+              <div id="party-case-modal-list" data-ca-scroll-root="partyCaseSelector" class="p-gutter-lg overflow-y-auto flex-1 flex flex-col gap-gutter-sm">
+                ${caseList.length === 0 && !(selectorStore && selectorStore.loading) ? `
                   <div class="rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline p-gutter-xl text-center text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
                     No cases match your search or difficulty filter.
-                    <button type="button" onclick="state.partyCaseModalSearch=''; state.partyCaseModalDiff='All'; renderModal();" class="text-cyan-stack underline ml-1">Reset filters</button>
+                    <button type="button" onclick="state.partyCaseModalSearch=''; state.partyCaseModalDiff='All'; if(window.caLazy){ window.caLazy.fetchPage('partyCaseSelector', { reset: true }); }" class="text-cyan-stack underline ml-1">Reset filters</button>
                   </div>
                 ` : caseList.map(c => {
                   const isSelected = state.partyCaseModalTempId === c.id;
@@ -9641,16 +10339,16 @@
                           <span class="font-semibold ${diffColor}">${c.difficulty}</span>
                           <span class="px-gutter-sm py-0.5 rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high text-emerald-heap">+${c.xp} XP</span>
                         </div>
-                        <div class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">${c.title}</div>
+                        <div class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">${escapeHtml(c.title)}</div>
                         <div class="flex flex-wrap items-center gap-gutter-xs pt-0.5">
-                          ${c.tags.map(tg => `
-                            <span class="px-gutter-sm py-0.5 rounded-sm bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline font-mono text-mono-sm text-cyan-stack">${tg}</span>
+                          ${(c.tags || []).map(tg => `
+                            <span class="px-gutter-sm py-0.5 rounded-sm bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline font-mono text-mono-sm text-cyan-stack">${escapeHtml(tg)}</span>
                           `).join('')}
                         </div>
                       </div>
 
                       <div class="flex sm:flex-col items-center sm:items-end justify-between gap-gutter-xs shrink-0">
-                        <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">${c.creator}</span>
+                        <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">${escapeHtml(c.creator)}</span>
                         <span class="inline-flex items-center gap-1 font-mono text-mono-sm ${isSelected ? 'text-emerald-heap font-semibold' : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'}">
                           <span class="material-symbols-outlined text-title-md" aria-hidden="true">${isSelected ? 'check_circle' : 'radio_button_unchecked'}</span>
                           <span>${isSelected ? 'Selected' : 'Click to select'}</span>
@@ -9659,6 +10357,7 @@
                     </button>
                   `;
                 }).join('')}
+                ${renderLazySentinel('partyCaseSelector', 'cases')}
               </div>
 
               <div class="px-gutter-lg py-gutter-md border-t border-light-outline dark:border-dark-outline bg-light-surface-container-low dark:bg-dark-surface-container-low flex flex-wrap items-center justify-between gap-gutter-md shrink-0">
@@ -9686,73 +10385,26 @@
         return;
       }
 
-      // 1. Sandbox AI Step Explanation Modal
-      if (state.landingAiModalOpen) {
-        const p = LANDING_PRESETS[state.landingPreset] || LANDING_PRESETS[0];
-        const curIdx = Math.max(0, Math.min(p.steps.length - 1, state.landingStep));
-        const stepData = p.steps[curIdx];
-
+      // 0. Centered Unsaved Lesson Code Confirmation Modal
+      if (state.lessonLeaveModal) {
+        const modal = state.lessonLeaveModal;
         root.innerHTML = `
-          <div class="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4" onclick="if(event.target===this){state.landingAiModalOpen=false; renderModal();}">
-            <div class="w-[90vw] max-w-3xl max-h-[85vh] rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-amber-ai shadow-2xl flex flex-col overflow-hidden">
-              <div class="px-gutter-lg py-gutter-md border-b border-light-outline dark:border-dark-outline bg-light-surface-container-low dark:bg-dark-surface-container-low flex items-center justify-between gap-gutter-sm shrink-0">
-                <div class="flex items-center gap-gutter-sm">
-                  <span class="material-symbols-outlined text-amber-ai">auto_awesome</span>
-                  <h2 class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">AI Step Explanation · ${p.file} (Step ${curIdx + 1}/${p.steps.length})</h2>
-                </div>
-                <button type="button" onclick="state.landingAiModalOpen=false; renderModal();" aria-label="Close AI explanation modal" class="w-8 h-8 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high inline-flex items-center justify-center">
-                  <span class="material-symbols-outlined text-title-md">close</span>
+          <div class="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4" onclick="if(event.target===this){state.lessonLeaveModal=null; renderModal();}">
+            <div role="dialog" aria-modal="true" aria-label="Unsaved code confirmation" class="w-full max-w-md rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-amber-ai shadow-2xl p-gutter-lg flex flex-col gap-gutter-md">
+              <div class="flex items-center gap-gutter-sm text-amber-ai">
+                <span class="material-symbols-outlined text-headline-md" aria-hidden="true">warning</span>
+                <h2 class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">${escapeHtml(modal.title || 'Unsaved Changes')}</h2>
+              </div>
+              <p class="text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                You have unsaved edits in the lesson code editor. Leaving or switching now will discard your current changes.
+              </p>
+              <div class="flex flex-wrap items-center justify-end gap-gutter-sm pt-2">
+                <button type="button" onclick="state.lessonLeaveModal=null; renderModal();" class="px-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-label text-label-sm hover:border-indigo-signal">
+                  Stay &amp; Keep Editing
                 </button>
-              </div>
-              <div class="p-gutter-lg overflow-y-auto flex-1">
-                ${renderMarkdownContent(stepData.aiMarkdown)}
-              </div>
-              <div class="px-gutter-lg py-gutter-sm border-t border-light-outline dark:border-dark-outline bg-light-surface-container-low dark:bg-dark-surface-container-low flex items-center justify-between shrink-0">
-                <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Interactive Sandbox · Step ${curIdx + 1} / ${p.steps.length}</span>
-                <button type="button" onclick="state.landingAiModalOpen=false; renderModal();" class="px-gutter-md py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm">Close</button>
-              </div>
-            </div>
-          </div>
-        `;
-        return;
-      }
-
-      // 2. Arena "Explain This Step" AI Modal
-      if (state.aiModalOpen) {
-        const list = Array.isArray(db.aiStepExplanations) ? db.aiStepExplanations : [];
-        const activeRecord = list.find(item => item.id === state.activeAiExplanationId) || list[0];
-
-        root.innerHTML = `
-          <div class="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4" onclick="if(event.target===this){state.aiModalOpen=false; renderModal();}">
-            <div class="w-[92vw] max-w-4xl max-h-[86vh] rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-amber-ai shadow-2xl flex flex-col overflow-hidden">
-              <div class="px-gutter-lg py-gutter-md border-b border-light-outline dark:border-dark-outline bg-light-surface-container-low dark:bg-dark-surface-container-low flex flex-wrap items-center justify-between gap-gutter-sm shrink-0">
-                <div class="flex items-center gap-gutter-sm">
-                  <span class="material-symbols-outlined text-amber-ai">auto_awesome</span>
-                  <h2 class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">AI Forensic Step Explanation</h2>
-                  <span class="px-gutter-sm py-0.5 rounded-full bg-light-primary-container dark:bg-dark-primary-container text-emerald-heap font-mono text-[11px]">Saved in Session ✓</span>
-                </div>
-
-                <div class="flex items-center gap-gutter-sm">
-                  ${list.length > 1 ? `
-                    <select aria-label="Saved session AI explanations" onchange="state.activeAiExplanationId=this.value; renderModal();" class="rounded px-gutter-sm py-1 bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-mono-sm max-w-[260px]">
-                      ${list.map(item => `
-                        <option value="${item.id}" ${activeRecord && activeRecord.id === item.id ? 'selected' : ''}>${item.caseTitle} · Step ${item.stepNumber} (${item.timestamp})</option>
-                      `).join('')}
-                    </select>
-                  ` : ''}
-                  <button type="button" onclick="state.aiModalOpen=false; renderModal();" aria-label="Close AI popup" class="w-8 h-8 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high inline-flex items-center justify-center">
-                    <span class="material-symbols-outlined text-title-md">close</span>
-                  </button>
-                </div>
-              </div>
-
-              <div class="p-gutter-lg overflow-y-auto flex-1">
-                ${activeRecord ? renderMarkdownContent(activeRecord.markdown) : '<p class="text-body-md">No explanation generated yet.</p>'}
-              </div>
-
-              <div class="px-gutter-lg py-gutter-sm border-t border-light-outline dark:border-dark-outline bg-light-surface-container-low dark:bg-dark-surface-container-low flex items-center justify-between shrink-0">
-                <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Stored in session history (${list.length} saved)</span>
-                <button type="button" onclick="state.aiModalOpen=false; renderModal();" class="px-gutter-md py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm">Done</button>
+                <button type="button" onclick="if(state.lessonLeaveModal && state.lessonLeaveModal.onConfirm) state.lessonLeaveModal.onConfirm();" class="px-gutter-md py-gutter-xs rounded bg-crimson-leak text-white font-label text-label-sm hover:opacity-90">
+                  Discard &amp; Leave
+                </button>
               </div>
             </div>
           </div>
@@ -10093,7 +10745,9 @@
         case 'case-results': root.innerHTML = renderCaseResults(); break;
         case 'party-results': root.innerHTML = renderPartyResults(); break;
         case 'shared-trace': root.innerHTML = renderSharedTrace(); break;
-        case 'studio': root.innerHTML = renderStudio(); break;
+        case 'studio':
+        case 'studio-case-editor':
+        case 'studio-lesson-editor': root.innerHTML = renderStudio(); break;
         case 'invite-gate': root.innerHTML = renderInviteGate(); break;
         case 'party-hub': root.innerHTML = renderPartyHub(); break;
         case 'party-lobby': root.innerHTML = renderPartyLobby(); break;

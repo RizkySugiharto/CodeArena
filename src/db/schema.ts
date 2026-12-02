@@ -111,6 +111,10 @@ export interface CaseTestJson {
   args?: unknown[];
   expected?: unknown;
   paramNames?: string[];
+  paramTypes?: string[];
+  expectedType?: string;
+  computeExpected?: boolean;
+  tags?: string[];
   inputValues?: number[];
   treeSpec?: unknown;
   treeDepth?: number;
@@ -120,6 +124,33 @@ export interface CaseTestJson {
   inputDisplay: string;
   expectedDisplay: string;
   timeLimitMs: number;
+}
+
+export interface SuiteTimeLimitsJson {
+  basic: number;
+  complex: number;
+  random: number;
+}
+
+export interface RandomTestFieldSpec {
+  name: string;
+  type: 'int' | 'float' | 'string' | 'boolean' | 'int_array' | 'string_array' | 'object';
+  min?: number;
+  max?: number;
+  minLength?: number;
+  maxLength?: number;
+  charset?: string;
+  unique?: boolean;
+  sorted?: boolean;
+  fields?: RandomTestFieldSpec[];
+}
+
+export interface RandomTestConfigJson {
+  enabled: boolean;
+  count: number;
+  timeLimitMs: number;
+  seed?: string;
+  args: RandomTestFieldSpec[];
 }
 
 export const cases = pgTable(
@@ -162,12 +193,19 @@ export const cases = pgTable(
     inputExample: text('input_example').notNull().default(''),
     expectedExample: text('expected_example').notNull().default(''),
     tests: jsonb('tests').$type<CaseTestJson[]>().notNull().default([]),
+    testGeneratorCode: text('test_generator_code').notNull().default(''),
+    suiteTimeLimits: jsonb('suite_time_limits')
+      .$type<SuiteTimeLimitsJson>()
+      .notNull()
+      .default({ basic: 50, complex: 150, random: 100 }),
+    randomTestConfig: jsonb('random_test_config').$type<RandomTestConfigJson | null>(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
     index('idx_cases_visibility').on(table.visibility),
     index('idx_cases_difficulty').on(table.difficulty),
+    index('idx_cases_creator_created').on(table.creatorId, table.createdAt),
   ]
 );
 
@@ -186,7 +224,10 @@ export const caseDrafts = pgTable(
     solvedAt: timestamp('solved_at', { withTimezone: true }),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [primaryKey({ columns: [table.userId, table.caseId, table.language] })]
+  (table) => [
+    primaryKey({ columns: [table.userId, table.caseId, table.language] }),
+    index('idx_case_drafts_user_status').on(table.userId, table.status, table.updatedAt),
+  ]
 );
 
 export const caseInvites = pgTable(
@@ -229,31 +270,36 @@ export const submissions = pgTable(
   (table) => [
     index('idx_submissions_user').on(table.userId),
     index('idx_submissions_case').on(table.caseId),
+    index('idx_submissions_user_status_created').on(table.userId, table.status, table.createdAt),
   ]
 );
 
 // ============================================================================
 // 4. Interactive Lessons & Modules (Multi-Language)
 // ============================================================================
-export const lessons = pgTable('lessons', {
-  id: text('id').primaryKey(),
-  creatorId: text('creator_id').references(() => user.id, { onDelete: 'set null' }),
-  title: text('title').notNull(),
-  subtitle: text('subtitle').notNull(),
-  author: text('author').notNull(),
-  difficulty: text('difficulty').notNull(), // EASY | MEDIUM | HARD | BOSS
-  xpReward: integer('xp_reward').notNull().default(75),
-  estimatedMinutes: integer('estimated_minutes').notNull().default(12),
-  tags: jsonb('tags').$type<string[]>().notNull().default([]),
-  availableLanguages: jsonb('available_languages')
-    .$type<SupportedLanguage[]>()
-    .notNull()
-    .default(['javascript']),
-  overview: text('overview').notNull(),
-  objectives: jsonb('objectives').$type<string[]>().notNull().default([]),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-});
+export const lessons = pgTable(
+  'lessons',
+  {
+    id: text('id').primaryKey(),
+    creatorId: text('creator_id').references(() => user.id, { onDelete: 'set null' }),
+    title: text('title').notNull(),
+    subtitle: text('subtitle').notNull(),
+    author: text('author').notNull(),
+    difficulty: text('difficulty').notNull(), // EASY | MEDIUM | HARD | BOSS
+    xpReward: integer('xp_reward').notNull().default(75),
+    estimatedMinutes: integer('estimated_minutes').notNull().default(12),
+    tags: jsonb('tags').$type<string[]>().notNull().default([]),
+    availableLanguages: jsonb('available_languages')
+      .$type<SupportedLanguage[]>()
+      .notNull()
+      .default(['javascript']),
+    overview: text('overview').notNull(),
+    objectives: jsonb('objectives').$type<string[]>().notNull().default([]),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('idx_lessons_creator_created').on(table.creatorId, table.createdAt)]
+);
 
 export const lessonModules = pgTable(
   'lesson_modules',
@@ -355,7 +401,10 @@ export const partyMembers = pgTable(
     eloDelta: integer('elo_delta').notNull().default(0),
     joinedAt: timestamp('joined_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [index('idx_party_members_code').on(table.partyCode)]
+  (table) => [
+    index('idx_party_members_code').on(table.partyCode),
+    index('idx_party_members_user_joined').on(table.userId, table.joinedAt),
+  ]
 );
 
 export const partyMessages = pgTable(
@@ -395,7 +444,7 @@ export const partyHistory = pgTable(
 );
 
 // ============================================================================
-// 6. Shared Traces, Notifications & Gemini AI Explanation Cache
+// 6. Shared Traces & Notifications
 // ============================================================================
 export const sharedTraces = pgTable('shared_traces', {
   id: text('id').primaryKey(),
@@ -425,42 +474,8 @@ export const notifications = pgTable(
     unread: boolean('unread').notNull().default(true),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [index('idx_notifications_user').on(table.userId)]
-);
-
-export const aiExplanationCache = pgTable(
-  'ai_explanation_cache',
-  {
-    cacheKey: text('cache_key').primaryKey(), // SHA-256 hex digest
-    model: text('model').notNull(),
-    caseId: text('case_id').notNull(),
-    stepNumber: integer('step_number').notNull(),
-    lineNumber: integer('line_number').notNull(),
-    markdown: text('markdown').notNull(),
-    hitCount: integer('hit_count').notNull().default(1),
-    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-    lastAccessedAt: timestamp('last_accessed_at', { withTimezone: true }).notNull().defaultNow(),
-  },
-  (table) => [uniqueIndex('idx_ai_cache_key').on(table.cacheKey)]
-);
-
-export const aiStepExplanations = pgTable(
-  'ai_step_explanations',
-  {
-    id: text('id').primaryKey(),
-    userId: text('user_id')
-      .notNull()
-      .references(() => user.id, { onDelete: 'cascade' }),
-    caseId: text('case_id').notNull(),
-    caseTitle: text('case_title').notNull(),
-    stepNumber: integer('step_number').notNull(),
-    totalSteps: integer('total_steps').notNull(),
-    line: integer('line').notNull(),
-    isLeaked: boolean('is_leaked').notNull().default(false),
-    model: text('model').notNull(),
-    cached: boolean('cached').notNull().default(false),
-    markdown: text('markdown').notNull(),
-    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  },
-  (table) => [index('idx_ai_explanations_user').on(table.userId)]
+  (table) => [
+    index('idx_notifications_user').on(table.userId),
+    index('idx_notifications_user_unread').on(table.userId, table.unread, table.createdAt),
+  ]
 );

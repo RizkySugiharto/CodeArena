@@ -24,14 +24,17 @@
     'party-lobby': '/party-lobby',
     'party-results': '/party-results',
     studio: '/studio',
+    'studio-case-editor': '/studio/cases/new',
+    'studio-lesson-editor': '/studio/lessons/new',
     'lessons-studio': '/studio?sub=lessons-list',
-    'create-case': '/studio?sub=case-form',
-    'edit-case': '/studio?sub=case-form',
+    'create-case': '/studio/cases/new',
+    'edit-case': '/studio/cases/new',
     'manage-invites': '/studio?sub=invites',
     'shared-trace': '/trace',
     'invite-gate': '/invite',
     stats: '/stats',
     settings: '/settings',
+    docs: '/docs',
     'system-404': '/404',
   };
 
@@ -151,7 +154,45 @@
         });
       };
 
-      worker.postMessage({ runId, mode, caseObj, codeStr, language: lang, vizInput });
+      worker.postMessage({ runId, mode, caseObj, codeStr, language: lang, vizInput, seed: options.seed });
+    });
+  };
+
+  window.validateTestSuiteInWorker = function (payload, timeoutMs = 6000) {
+    return new Promise((resolve) => {
+      if (typeof Worker === 'undefined') {
+        resolve({ ok: false, error: 'Web Worker unavailable in this environment.' });
+        return;
+      }
+      const worker = new Worker('/worker.js');
+      const runId = 'val_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+      const timer = setTimeout(() => {
+        worker.terminate();
+        resolve({ ok: false, error: `Validation timed out after ${timeoutMs}ms (possible infinite loop in test generator or solution).` });
+      }, timeoutMs);
+
+      worker.onmessage = (e) => {
+        if (e.data && e.data.runId === runId) {
+          clearTimeout(timer);
+          worker.terminate();
+          resolve(e.data);
+        }
+      };
+      worker.onerror = (err) => {
+        clearTimeout(timer);
+        worker.terminate();
+        resolve({ ok: false, error: (err && err.message) || 'Worker validation error.' });
+      };
+      worker.postMessage({
+        runId,
+        mode: 'validateTestSuite',
+        testGeneratorCode: payload.testGeneratorCode || '',
+        fnSignature: payload.fnSignature || '',
+        suiteTimeLimits: payload.suiteTimeLimits || { basic: 50, complex: 150, random: 100 },
+        solutionCode: payload.solutionCode || '',
+        language: payload.language || 'javascript',
+        seed: payload.seed || 'codearena-studio-seed',
+      });
     });
   };
 
@@ -160,16 +201,82 @@
     if (!c) return null;
     const lang = state.arenaMode === 'party' ? db.party.language || 'javascript' : getCaseActiveLanguage(c);
     const vizCfg = getActiveVizInputConfig(c);
-    const workerOut = await window.runCodeInIsolatedWorker(c, c.draftCode, 3000, {
+
+    // Build evaluation case:
+    // Priority 1: Codewars-style testGeneratorCode (executed inside Worker with a fresh seed per run)
+    // Priority 2: Legacy schema-driven randomTestConfig fallback
+    let evalCase = c;
+    const hasGeneratorCode = typeof c.testGeneratorCode === 'string' && c.testGeneratorCode.trim().length > 0;
+    const runSeed = hasGeneratorCode && mode === 'run'
+      ? `run-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+      : undefined;
+
+    if (
+      !hasGeneratorCode &&
+      mode === 'run' &&
+      c.randomTestConfig &&
+      c.randomTestConfig.enabled &&
+      window.CodeArenaRandomTests &&
+      Array.isArray(c.randomTestConfig.args) &&
+      c.randomTestConfig.args.length > 0
+    ) {
+      const generated = window.CodeArenaRandomTests.generateRandomTestCases(c.randomTestConfig);
+      if (generated.length > 0 && c.solutionCode) {
+        const refOut = await window.runCodeInIsolatedWorker(
+          { ...c, tests: generated },
+          c.solutionCode,
+          3000,
+          { mode: 'run', language: lang }
+        );
+        if (refOut && Array.isArray(refOut.results)) {
+          const byId = new Map(refOut.results.map((r) => [r.id, r]));
+          for (const gt of generated) {
+            const rr = byId.get(gt.id);
+            if (rr && rr.actual !== undefined) {
+              try {
+                gt.expected = typeof rr.actual === 'string' ? JSON.parse(rr.actual) : rr.actual;
+              } catch {
+                gt.expected = rr.actual;
+              }
+              gt.expectedDisplay = JSON.stringify(gt.expected);
+            }
+          }
+        }
+        const fixedTests = (c.tests || []).filter((t) => t.suite !== 'Random');
+        evalCase = { ...c, tests: [...fixedTests, ...generated] };
+      }
+    }
+
+    const workerOut = await window.runCodeInIsolatedWorker(evalCase, c.draftCode, 4000, {
       mode,
       language: lang,
       vizInput: vizCfg,
+      seed: runSeed,
     });
     if (workerOut.compiler) state.arenaCompilerLabel = workerOut.compiler;
     if (workerOut.runtimeShapes) state.arenaRuntimeShapes = workerOut.runtimeShapes;
+    if (Array.isArray(workerOut.generatedTests) && workerOut.generatedTests.length > 0) {
+      c.tests = workerOut.generatedTests;
+    }
     if (Array.isArray(workerOut.results)) {
-      state.arenaTestResults = workerOut.results;
-      state.arenaLastRunPassed = workerOut.results.every((r) => r.passed);
+      const activeTestList = Array.isArray(workerOut.generatedTests) && workerOut.generatedTests.length > 0
+        ? workerOut.generatedTests
+        : (evalCase.tests || []);
+      const limitMap = new Map(activeTestList.map((t) => [t.id, t.timeLimitMs]));
+      state.arenaTestResults = workerOut.results.map((r) => {
+        const limit = r.timeLimitMs || limitMap.get(r.id);
+        if (r.timeLimitExceeded || (limit && r.elapsedMs > limit)) {
+          return {
+            ...r,
+            passed: false,
+            timeLimitExceeded: true,
+            timeLimitMs: limit,
+            error: `TIME_LIMIT_EXCEEDED (${r.elapsedMs}ms > ${limit}ms)`,
+          };
+        }
+        return r;
+      });
+      state.arenaLastRunPassed = state.arenaTestResults.every((r) => r.passed);
     }
     if (Array.isArray(workerOut.trace) && workerOut.trace.length > 0) {
       state.arenaTrace = workerOut.trace;
@@ -180,16 +287,65 @@
     return workerOut;
   }
 
-  // Connect real-time SSE stream on Party Lobby page (roster + settings + live chat + match start)
-  function connectPartyStream(code) {
+  // Apply compact SSE / REST delta to db.party without re-downloading 100 messages or history
+  function applyPartyMemberReadyDelta(memberId, ready) {
+    if (!db.party) return;
+    for (const list of [db.party.alpha || [], db.party.bravo || []]) {
+      const m = list.find((x) => x.id === memberId);
+      if (m) {
+        m.ready = Boolean(ready);
+        return;
+      }
+    }
+  }
+
+  function applyPartyMemberTeamDelta(memberId, targetTeam, fallbackMember) {
+    if (!db.party) return;
+    db.party.alpha = db.party.alpha || [];
+    db.party.bravo = db.party.bravo || [];
+    let moved = null;
+    for (const key of ['alpha', 'bravo']) {
+      const idx = db.party[key].findIndex((x) => x.id === memberId);
+      if (idx >= 0) {
+        moved = db.party[key].splice(idx, 1)[0];
+        break;
+      }
+    }
+    if (!moved && fallbackMember) {
+      moved = { ...fallbackMember, isYou: fallbackMember.handle === db.session?.user?.handle };
+    }
+    if (moved) {
+      moved.team = targetTeam;
+      if (targetTeam === 'ALPHA') db.party.alpha.push(moved);
+      else db.party.bravo.push(moved);
+    }
+  }
+
+  function expandCompactChatMsg(raw) {
+    if (!raw || !raw.id) return null;
+    if (raw.senderHandle) return raw;
+    const dt = new Date(raw.ts || Date.now());
+    return {
+      id: raw.id,
+      senderHandle: raw.h,
+      senderTeam: raw.t || 'ALPHA',
+      content: raw.c || '',
+      createdAt: dt.toISOString(),
+      timeLabel: dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    };
+  }
+
+  // Connect real-time SSE stream on Party Lobby page (Delta-Only Events + skipInit=1)
+  function connectPartyStream(code, opts = {}) {
     if (!code) return;
     if (partyEventSource) {
       partyEventSource.close();
       partyEventSource = null;
     }
     try {
-      const es = API.openPartyStream(code);
-      const applySync = (ev) => {
+      const es = API.openPartyStream(code, { skipInit: Boolean(opts.skipInit) });
+
+      es.addEventListener('ROOM_STATE_SYNC', (ev) => {
         try {
           const data = JSON.parse(ev.data);
           if (data && data.code) {
@@ -202,17 +358,72 @@
             renderApp();
           }
         } catch {}
-      };
-      es.addEventListener('ROOM_STATE_SYNC', applySync);
-      es.addEventListener('PLAYER_JOINED', applySync);
-      es.addEventListener('PLAYER_LEFT', applySync);
-      es.addEventListener('TEAM_UPDATED', applySync);
-      es.addEventListener('READY_UPDATED', applySync);
-      es.addEventListener('SETTINGS_UPDATED', applySync);
+      });
+
+      es.addEventListener('PLAYER_JOINED', (ev) => {
+        try {
+          const data = JSON.parse(ev.data);
+          if (!data || !data.member) return;
+          const m = { ...data.member, isYou: data.member.handle === db.session?.user?.handle };
+          if (data.hostId) db.party.hostId = data.hostId;
+          db.party.alpha = (db.party.alpha || []).filter((x) => x.id !== m.id);
+          db.party.bravo = (db.party.bravo || []).filter((x) => x.id !== m.id);
+          if (m.team === 'ALPHA') db.party.alpha.push(m);
+          else db.party.bravo.push(m);
+          renderApp();
+        } catch {}
+      });
+
+      es.addEventListener('PLAYER_LEFT', (ev) => {
+        try {
+          const data = JSON.parse(ev.data);
+          if (!data) return;
+          db.party.alpha = (db.party.alpha || []).filter((x) => x.id !== data.id && x.handle !== data.handle);
+          db.party.bravo = (db.party.bravo || []).filter((x) => x.id !== data.id && x.handle !== data.handle);
+          if (data.newHostId) db.party.hostId = data.newHostId;
+          if (data.newHostMemberId) {
+            for (const list of [db.party.alpha, db.party.bravo]) {
+              const nh = list.find((x) => x.id === data.newHostMemberId);
+              if (nh) nh.role = 'Host';
+            }
+          }
+          renderApp();
+        } catch {}
+      });
+
+      es.addEventListener('TEAM_UPDATED', (ev) => {
+        try {
+          const data = JSON.parse(ev.data);
+          if (data && data.id && data.team) {
+            applyPartyMemberTeamDelta(data.id, data.team, data.member);
+            renderApp();
+          }
+        } catch {}
+      });
+
+      es.addEventListener('READY_UPDATED', (ev) => {
+        try {
+          const data = JSON.parse(ev.data);
+          if (data && data.id !== undefined) {
+            applyPartyMemberReadyDelta(data.id, data.ready);
+            renderApp();
+          }
+        } catch {}
+      });
+
+      es.addEventListener('SETTINGS_UPDATED', (ev) => {
+        try {
+          const data = JSON.parse(ev.data);
+          if (data) {
+            Object.assign(db.party, data);
+            renderApp();
+          }
+        } catch {}
+      });
 
       es.addEventListener('CHAT_MESSAGE', (ev) => {
         try {
-          const msg = JSON.parse(ev.data);
+          const msg = expandCompactChatMsg(JSON.parse(ev.data));
           if (!msg || !msg.id) return;
           if (!Array.isArray(db.party.messages)) db.party.messages = [];
           if (!db.party.messages.some((m) => m.id === msg.id)) {
@@ -233,10 +444,19 @@
             const qs = new URLSearchParams({
               case: data.caseId,
               mode: 'party',
-              code: data.code,
+              code: data.code || db.party.code,
               lang: data.language || 'javascript',
             });
             goTo(`/arena?${qs.toString()}`);
+          }
+        } catch {}
+      });
+
+      es.addEventListener('MATCH_FINISHED', (ev) => {
+        try {
+          const data = JSON.parse(ev.data);
+          if (data && data.code) {
+            goTo(`/party-results?code=${encodeURIComponent(data.code)}`);
           }
         } catch {}
       });
@@ -245,10 +465,12 @@
     } catch {}
   }
 
-  // Hydrate authenticated user session directly via GET /api/v1/me + notifications
-  async function loadSessionFromApi() {
-    try {
-      const { user, stats, settings } = await API.getMe();
+  // Hydrate session + activeParty + unread notification badge from BFF session bundle (ZERO extra calls)
+  function applySessionBundle(bundle) {
+    if (bundle && bundle.signedIn && bundle.user) {
+      const { user, stats, settings, activeParty, unreadNotifications } = bundle;
+      db.activeParty = activeParty || null;
+      state.unreadNotificationsCount = Number(unreadNotifications || 0);
       db.session = {
         signedIn: true,
         user: {
@@ -262,6 +484,8 @@
           streak: stats?.currentStreak ?? 1,
           partyWins: stats?.partyWins ?? 0,
           partyLosses: stats?.partyLosses ?? 0,
+          casesSolved: stats?.casesSolved ?? 0,
+          casesCreated: stats?.casesCreated ?? 0,
           theme: settings?.theme ?? 'dark',
           editorFontSize: settings?.editorFontSize ?? 14,
           traceSpeed: settings?.traceSpeed ?? '1x',
@@ -272,8 +496,52 @@
         },
       };
       applyTheme(db.session.user.theme);
+      return true;
+    }
+    db.activeParty = null;
+    state.unreadNotificationsCount = 0;
+    db.session = {
+      signedIn: false,
+      user: {
+        id: 'guest',
+        name: 'Guest Solver',
+        handle: '@guest',
+        email: '',
+        bio: 'Sign in with Google to save progress and join Party Battles.',
+        xp: 0,
+        rating: 1400,
+        streak: 0,
+        partyWins: 0,
+        partyLosses: 0,
+        theme: 'dark',
+        editorFontSize: 14,
+        traceSpeed: '1x',
+        highlightLeaks: true,
+        inlineVars: true,
+        allowInvites: 'EVERYONE',
+        publicProfile: true,
+      },
+    };
+    return false;
+  }
 
-      API.listNotifications()
+  // Fallback session loader for single-resource pages
+  async function loadSessionFromApi() {
+    try {
+      const data = await API.getMe();
+      return applySessionBundle({ signedIn: true, ...data });
+    } catch {
+      return applySessionBundle(null);
+    }
+  }
+
+  // Lazy-load notifications ONLY when user opens the notification drawer
+  let notificationsLoadedOnce = false;
+  const origRenderDrawer = window.renderDrawer;
+  window.renderDrawer = function () {
+    if (state.drawerOpen && db.session?.signedIn && !notificationsLoadedOnce) {
+      notificationsLoadedOnce = true;
+      API.listNotificationsPage({ limit: 20, offset: 0 })
         .then((res) => {
           if (Array.isArray(res.notifications)) {
             db.notifications = res.notifications.map((n) => ({
@@ -282,233 +550,398 @@
                 ? new Date(n.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
                 : 'Just now',
             }));
+            state.unreadNotificationsCount = db.notifications.filter((n) => n.unread).length;
+            if (typeof origRenderDrawer === 'function') origRenderDrawer();
             renderApp();
-            renderDrawer();
           }
         })
-        .catch(() => {});
-      return true;
-    } catch {
-      db.session = {
-        signedIn: false,
-        user: {
-          id: 'guest',
-          name: 'Guest Solver',
-          handle: '@guest',
-          email: '',
-          bio: 'Sign in with Google to save progress and join Party Battles.',
-          xp: 0,
-          rating: 1400,
-          streak: 0,
-          partyWins: 0,
-          partyLosses: 0,
-          theme: 'dark',
-          editorFontSize: 14,
-          traceSpeed: '1x',
-          highlightLeaks: true,
-          inlineVars: true,
-          allowInvites: 'EVERYONE',
-          publicProfile: true,
-        },
-      };
-      return false;
+        .catch(() => {
+          notificationsLoadedOnce = false;
+        });
     }
+    if (typeof origRenderDrawer === 'function') origRenderDrawer();
+  };
+
+  // ==========================================================================
+  // Reusable Scroll-Triggered Lazy Loading Manager (IntersectionObserver)
+  // ==========================================================================
+  const lazyObservers = new Map();
+  const debounceTimers = new Map();
+
+  function createLazyStore(limit = 20) {
+    return { items: [], total: 0, hasMore: false, nextOffset: 0, loading: false, loaded: false, limit };
   }
 
-  // Per-page direct API data loader
+  const caLazy = {
+    stores: {
+      cases: createLazyStore(20),
+      lessons: createLazyStore(20),
+      partyHistory: createLazyStore(10),
+      partyCaseSelector: createLazyStore(20),
+      statsSolvedModal: createLazyStore(20),
+      statsPartyModal: createLazyStore(20),
+      studioCases: createLazyStore(20),
+      studioLessons: createLazyStore(20),
+    },
+
+    seed(key, pageObj) {
+      const st = this.stores[key];
+      if (!st || !pageObj) return;
+      st.items = Array.isArray(pageObj.items) ? pageObj.items.slice() : [];
+      st.total = Number(pageObj.total ?? st.items.length);
+      st.hasMore = Boolean(pageObj.hasMore);
+      st.nextOffset = Number(pageObj.nextOffset ?? st.items.length);
+      st.loading = false;
+      st.loaded = true;
+    },
+
+    async fetchPage(key, { reset = false } = {}) {
+      const st = this.stores[key];
+      if (!st || st.loading) return;
+      if (!reset && st.loaded && !st.hasMore) return;
+
+      st.loading = true;
+      const offset = reset ? 0 : st.nextOffset;
+      if (reset) {
+        st.nextOffset = 0;
+        st.hasMore = false;
+      }
+      if (key.includes('Modal') || key === 'partyCaseSelector') renderModal();
+      else renderApp();
+
+      try {
+        let res;
+        if (key === 'cases') {
+          res = await API.listCasesPage({
+            limit: st.limit,
+            offset,
+            search: state.casesSearch || '',
+            difficulty: state.casesDifficulty || 'All',
+            status: state.casesStatus || 'All',
+          });
+        } else if (key === 'lessons') {
+          res = await API.listLessonsPage({
+            limit: st.limit,
+            offset,
+            search: state.lessonsSearch || '',
+            difficulty: state.lessonsDifficulty || 'All',
+          });
+        } else if (key === 'partyHistory') {
+          res = await API.listPartyHistory({ limit: st.limit, offset });
+        } else if (key === 'partyCaseSelector') {
+          res = await API.listCasesPage({
+            limit: st.limit,
+            offset,
+            search: state.partyCaseModalSearch || '',
+            difficulty: state.partyCaseModalDiff || 'All',
+            sort: state.partyCaseModalSort || 'Newest',
+          });
+        } else if (key === 'statsSolvedModal') {
+          res = await API.listSolvedCases({ limit: st.limit, offset });
+        } else if (key === 'statsPartyModal') {
+          res = await API.listPartyHistory({ limit: st.limit, offset });
+        } else if (key === 'studioCases') {
+          res = await API.listCasesPage({
+            limit: st.limit,
+            offset,
+            mine: 1,
+            search: state.studioSearch || '',
+            visibility: state.studioCaseVisFilter || 'All',
+            difficulty: state.studioCaseDiffFilter || 'All',
+            sort: state.studioCaseSort || 'Newest',
+          });
+        } else if (key === 'studioLessons') {
+          res = await API.listLessonsPage({
+            limit: st.limit,
+            offset,
+            mine: 1,
+            search: state.studioLessonSearch || '',
+            difficulty: state.studioLessonDiffFilter || 'All',
+          });
+        }
+
+        const newItems = Array.isArray(res?.items) ? res.items : [];
+        if (reset) {
+          st.items = newItems;
+        } else {
+          const seen = new Set(st.items.map((x) => x.id));
+          for (const item of newItems) {
+            if (!seen.has(item.id)) {
+              st.items.push(item);
+              seen.add(item.id);
+            }
+          }
+        }
+        st.total = Number(res?.total ?? st.items.length);
+        st.hasMore = Boolean(res?.hasMore);
+        st.nextOffset = Number(res?.nextOffset ?? st.items.length);
+        st.loaded = true;
+
+        if (key === 'cases' || key === 'studioCases') db.cases = st.items;
+        if (key === 'lessons' || key === 'studioLessons') db.lessons = st.items;
+        if (key === 'partyHistory') db.party.history = st.items;
+        if (key === 'partyCaseSelector') {
+          for (const item of newItems) {
+            if (!db.cases.some((c) => c.id === item.id)) db.cases.push(item);
+          }
+        }
+      } catch (err) {
+        console.warn(`[caLazy:${key}]`, err?.message || err);
+      } finally {
+        st.loading = false;
+        if (key.includes('Modal') || key === 'partyCaseSelector') renderModal();
+        else renderApp();
+      }
+    },
+
+    debouncedReload(key, delayMs = 300) {
+      if (debounceTimers.has(key)) clearTimeout(debounceTimers.get(key));
+      debounceTimers.set(
+        key,
+        setTimeout(() => {
+          debounceTimers.delete(key);
+          this.fetchPage(key, { reset: true });
+        }, delayMs)
+      );
+    },
+
+    observeSentinels() {
+      if (typeof IntersectionObserver === 'undefined') return;
+      for (const obs of lazyObservers.values()) obs.disconnect();
+      lazyObservers.clear();
+
+      document.querySelectorAll('[data-ca-sentinel]').forEach((el) => {
+        const key = el.getAttribute('data-ca-sentinel');
+        const st = this.stores[key];
+        if (!st || !st.hasMore || st.loading) return;
+        const rootEl = document.querySelector(`[data-ca-scroll-root="${key}"]`) || null;
+        const obs = new IntersectionObserver(
+          (entries) => {
+            if (entries.some((e) => e.isIntersecting)) {
+              obs.disconnect();
+              this.fetchPage(key, { reset: false });
+            }
+          },
+          { root: rootEl, rootMargin: '250px' }
+        );
+        obs.observe(el);
+        lazyObservers.set(key, obs);
+      });
+    },
+  };
+  window.caLazy = caLazy;
+
+  const _origRenderAppForLazy = window.renderApp;
+  window.renderApp = function () {
+    if (typeof _origRenderAppForLazy === 'function') _origRenderAppForLazy();
+    setTimeout(() => caLazy.observeSentinels(), 0);
+  };
+  const _origRenderModalForLazy = window.renderModal;
+  window.renderModal = function () {
+    if (typeof _origRenderModalForLazy === 'function') _origRenderModalForLazy();
+    setTimeout(() => caLazy.observeSentinels(), 0);
+  };
+
+  // Deferred Case Selector Popup trigger (ZERO cases loaded until user opens popup!)
+  const _origOpenPartyCaseModal = window.openPartyCaseModal;
+  window.openPartyCaseModal = function () {
+    if (typeof _origOpenPartyCaseModal === 'function') _origOpenPartyCaseModal();
+    if (!caLazy.stores.partyCaseSelector.loaded && !caLazy.stores.partyCaseSelector.loading) {
+      caLazy.fetchPage('partyCaseSelector', { reset: true });
+    }
+  };
+
+  // Profile Stats Centered Modals ("See More" Recent Solved Cases & Recent Party Battles)
+  window.openStatsSolvedModal = function () {
+    state.statsModal = 'solved';
+    renderModal();
+    if (!caLazy.stores.statsSolvedModal.loaded && !caLazy.stores.statsSolvedModal.loading) {
+      caLazy.fetchPage('statsSolvedModal', { reset: true });
+    }
+  };
+  window.openStatsPartyModal = function () {
+    state.statsModal = 'party';
+    renderModal();
+    if (!caLazy.stores.statsPartyModal.loaded && !caLazy.stores.statsPartyModal.loading) {
+      caLazy.fetchPage('statsPartyModal', { reset: true });
+    }
+  };
+  window.closeStatsModal = function () {
+    state.statsModal = null;
+    renderModal();
+  };
+
+  // ==========================================================================
+  // Per-Page 1-Call BFF Data Bootloader
+  // ==========================================================================
   async function loadPageDataDirectly() {
     state.page = CURRENT_PAGE;
 
-    const isSignedIn = await loadSessionFromApi();
-
-    if (!isSignedIn && PROTECTED_ROUTES.includes(CURRENT_PAGE)) {
-      goTo('/login');
-      return;
-    }
-
     try {
-      if (CURRENT_PAGE === 'landing' || CURRENT_PAGE === 'cases' || CURRENT_PAGE === 'case-results') {
-        const res = await API.listCases();
+      if (CURRENT_PAGE === 'landing') {
+        const res = await API.getPageLanding();
+        applySessionBundle(res.session);
         if (Array.isArray(res.cases)) db.cases = res.cases;
-        const caseParam = URL_PARAMS.get('case');
-        if (caseParam) state.activeCaseId = caseParam;
-        if (CURRENT_PAGE === 'case-results') {
-          try {
-            const cachedSub = sessionStorage.getItem('ca_last_submission');
-            if (cachedSub) state.lastSubmissionResult = JSON.parse(cachedSub);
-          } catch {}
-          if (state.activeCaseId && isSignedIn) {
-            API.getCaseSolutions(state.activeCaseId)
-              .then((solRes) => {
-                if (Array.isArray(solRes.solutions)) {
-                  state.caseCommunitySolutions = solRes.solutions;
-                  renderApp();
-                }
-              })
-              .catch(() => {});
-          }
-        }
-      } else if (CURRENT_PAGE === 'case-overview') {
-        const id = URL_PARAMS.get('id');
-        if (id) {
-          const { case: item } = await API.getCase(id);
-          if (item) {
-            const idx = db.cases.findIndex((c) => c.id === item.id);
-            if (idx >= 0) db.cases[idx] = item;
-            else db.cases.unshift(item);
-            state.activeCaseId = item.id;
-          }
-        } else {
-          const res = await API.listCases();
-          if (Array.isArray(res.cases) && res.cases.length > 0) {
-            db.cases = res.cases;
-            state.activeCaseId = res.cases[0].id;
-          }
-        }
-      } else if (CURRENT_PAGE === 'arena') {
-        const caseId = URL_PARAMS.get('case') || (db.cases[0] && db.cases[0].id);
-        const mode = URL_PARAMS.get('mode') === 'party' ? 'party' : 'solo';
-        const partyCode = URL_PARAMS.get('code');
-        const langParam = URL_PARAMS.get('lang');
-        state.arenaMode = mode;
-
-        if (caseId) {
-          const { case: item } = await API.getCase(caseId);
-          if (item) {
-            if (langParam && Array.isArray(item.availableLanguages) && item.availableLanguages.includes(langParam)) {
-              item.activeLanguage = langParam;
-              const langDraft = item.draftsByLang && item.draftsByLang[langParam];
-              item.draftCode = (langDraft && langDraft.draftCode) || (item.starterCodeByLang && item.starterCodeByLang[langParam]) || item.starterCode;
-              item.starterCode = (item.starterCodeByLang && item.starterCodeByLang[langParam]) || item.starterCode;
-              item.solutionCode = (item.solutionCodeByLang && item.solutionCodeByLang[langParam]) || item.solutionCode;
-              item.fnSignature = (item.fnSignatureByLang && item.fnSignatureByLang[langParam]) || item.fnSignature;
-            }
-            const idx = db.cases.findIndex((c) => c.id === item.id);
-            if (idx >= 0) db.cases[idx] = item;
-            else db.cases.unshift(item);
-            state.activeCaseId = item.id;
-          }
-        }
-        if (isSignedIn) {
-          API.listAiExplanations()
-            .then((res) => {
-              if (Array.isArray(res.explanations)) {
-                db.aiStepExplanations = res.explanations.map((a) => ({
-                  ...a,
-                  timestamp: new Date(a.createdAt).toLocaleTimeString([], {
-                    hour: '2-digit',
-                    minute: '2-digit',
-                    second: '2-digit',
-                  }),
-                }));
-              }
-            })
-            .catch(() => {});
-        }
-        if (mode === 'party' && partyCode) {
-          const { party } = await API.getParty(partyCode).catch(() => ({ party: null }));
-          if (party) {
-            db.party = { ...db.party, ...party };
-            let remainingSec = (party.timerMinutes || 20) * 60;
-            if (party.endsAt) {
-              remainingSec = Math.max(0, Math.floor((new Date(party.endsAt).getTime() - Date.now()) / 1000));
-            }
-            startPartyMatchCountdown(Math.max(1, Math.ceil(remainingSec / 60)));
-            state.partyMatchRemainingSec = remainingSec;
-          }
-        }
-        const active = getActiveCase();
-        if (active) {
-          ensureIdeHistory(active);
-          state.vizSelectedTestId = active.tests && active.tests[0] ? active.tests[0].id : 'custom';
-          await refreshArenaWorkerTrace('run');
-        }
-      } else if (
-        CURRENT_PAGE === 'lessons-list' ||
-        CURRENT_PAGE === 'lesson-overview' ||
-        CURRENT_PAGE === 'lesson-display'
-      ) {
-        const res = await API.listLessons();
         if (Array.isArray(res.lessons)) db.lessons = res.lessons;
+        if (res.counts) state.catalogCounts = res.counts;
 
-        const lessonId = URL_PARAMS.get('id') || URL_PARAMS.get('lesson');
-        const modId = URL_PARAMS.get('module');
-        if (lessonId) state.activeLessonId = lessonId;
-        const lesson = getActiveLesson();
-        if (lesson) {
-          const prog = getLessonProgress(lesson);
-          if (modId) state.activeModuleId = modId;
-          else if (prog.resumeModule) state.activeModuleId = prog.resumeModule.id;
-          const mod = getActiveModule();
-          if (mod) {
-            ensureLessonModuleFields(mod);
-            state.lessonPatched = evaluateLessonModuleCode(mod, mod.code);
-            if (CURRENT_PAGE === 'lesson-display' && typeof window.runLessonSimulation === 'function') {
-              await window.runLessonSimulation({ silent: true, startAtFirstStep: true });
+      } else if (CURRENT_PAGE === 'cases') {
+        const res = await API.getPageCases({ limit: 20, offset: 0 });
+        applySessionBundle(res.session);
+        caLazy.seed('cases', res);
+        db.cases = caLazy.stores.cases.items;
+
+      } else if (CURRENT_PAGE === 'lessons-list') {
+        const res = await API.getPageLessons({ limit: 20, offset: 0 });
+        applySessionBundle(res.session);
+        caLazy.seed('lessons', res);
+        db.lessons = caLazy.stores.lessons.items;
+
+      } else if (CURRENT_PAGE === 'stats') {
+        try {
+          const res = await API.getPageStats();
+          applySessionBundle(res.session);
+          if (res.heatmap) db.heatmap = res.heatmap;
+          state.statsSolvedPreview = res.solvedCases || { items: [], total: 0, hasMore: false };
+          state.statsPartyPreview = res.partyHistory || { items: [], total: 0, hasMore: false };
+          db.party.history = state.statsPartyPreview.items || [];
+        } catch (err) {
+          if (err && err.status === 401) {
+            goTo('/login');
+            return;
+          }
+          throw err;
+        }
+
+      } else if (CURRENT_PAGE === 'studio') {
+        try {
+          const res = await API.getPageStudio();
+          applySessionBundle(res.session);
+          state.studioOverviewCases = res.cases?.items || [];
+          state.studioOverviewCasesTotal = res.cases?.total ?? state.studioOverviewCases.length;
+          state.studioOverviewLessons = res.lessons?.items || [];
+          state.studioOverviewLessonsTotal = res.lessons?.total ?? state.studioOverviewLessons.length;
+          caLazy.seed('studioCases', res.cases);
+          caLazy.seed('studioLessons', res.lessons);
+          db.cases = caLazy.stores.studioCases.items;
+          db.lessons = caLazy.stores.studioLessons.items;
+          db.invites = Array.isArray(res.invites) ? res.invites : [];
+          const sub = URL_PARAMS.get('sub');
+          if (sub) state.studioSubPage = sub;
+        } catch (err) {
+          if (err && err.status === 401) {
+            goTo('/login');
+            return;
+          }
+          throw err;
+        }
+
+      } else if (CURRENT_PAGE === 'party-hub') {
+        const joinParam = URL_PARAMS.get('join');
+        if (joinParam) {
+          const isSignedIn = await loadSessionFromApi();
+          if (!isSignedIn) {
+            goTo('/login');
+            return;
+          }
+          const cleanCode = joinParam.trim().toUpperCase();
+          try {
+            const { party } = await API.joinParty(cleanCode);
+            if (party && party.code) {
+              goTo(`/party-lobby?code=${encodeURIComponent(party.code)}`);
+              return;
             }
+          } catch (err) {
+            if (err && err.payload && err.payload.redirectTo === 'arena' && err.payload.party?.caseId) {
+              const p = err.payload.party;
+              const qs = new URLSearchParams({ case: p.caseId, mode: 'party', code: p.code, lang: p.language || 'javascript' });
+              goTo(`/arena?${qs.toString()}`);
+              return;
+            }
+            showToast(err?.message || `Could not join party ${cleanCode}`);
+            state.joinPartyCodeInput = cleanCode;
           }
         }
-      } else if (
-        CURRENT_PAGE === 'party-hub' ||
-        CURRENT_PAGE === 'party-lobby' ||
-        CURRENT_PAGE === 'party-results'
-      ) {
-        const [casesRes, partyRes] = await Promise.all([
-          API.listCases().catch(() => ({ cases: [] })),
-          (URL_PARAMS.get('code')
-            ? API.getParty(URL_PARAMS.get('code'))
-            : API.getLatestParty()
-          ).catch(() => ({ party: null })),
-        ]);
-        if (Array.isArray(casesRes.cases)) db.cases = casesRes.cases;
-        if (partyRes.party) {
-          db.party = { ...db.party, ...partyRes.party };
+        try {
+          const res = await API.getPagePartyHub();
+          applySessionBundle(res.session);
+          if (res.party) db.party = { ...db.party, ...res.party };
+          if (res.activeCase && !db.cases.some((c) => c.id === res.activeCase.id)) {
+            db.cases.unshift(res.activeCase);
+          }
+          caLazy.seed('partyHistory', res.partyHistory);
+          db.party.history = caLazy.stores.partyHistory.items;
+        } catch (err) {
+          if (err && err.status === 401) {
+            goTo('/login');
+            return;
+          }
+          throw err;
         }
-        if (CURRENT_PAGE === 'party-lobby' && db.party?.code) {
-          connectPartyStream(db.party.code);
+
+      } else if (CURRENT_PAGE === 'party-lobby') {
+        const requestedCode = URL_PARAMS.get('code');
+        if (!requestedCode) {
+          goTo('/party');
+          return;
         }
-        if (CURRENT_PAGE === 'party-results') {
-          try {
-            const cachedPartyRes = sessionStorage.getItem('ca_last_party_result');
-            if (cachedPartyRes) state.lastPartyMatchResult = JSON.parse(cachedPartyRes);
-          } catch {}
+        try {
+          const res = await API.getPagePartyLobby(requestedCode);
+          applySessionBundle(res.session);
+          if (res.party) db.party = { ...db.party, ...res.party };
+          if (res.activeCase && !db.cases.some((c) => c.id === res.activeCase.id)) {
+            db.cases.unshift(res.activeCase);
+          }
+          if (db.party.status === 'IN_PROGRESS') {
+            const isMember =
+              (db.party.alpha || []).some((m) => m.isYou) ||
+              (db.party.bravo || []).some((m) => m.isYou);
+            if (isMember && db.party.caseId) {
+              const qs = new URLSearchParams({
+                case: db.party.caseId,
+                mode: 'party',
+                code: db.party.code,
+                lang: db.party.language || 'javascript',
+              });
+              goTo(`/arena?${qs.toString()}`);
+              return;
+            }
+            showToast('This party match has already started. Waiting room is closed.');
+            setTimeout(() => goTo('/party'), 900);
+            return;
+          }
+          if (db.party.status === 'FINISHED') {
+            goTo(`/party-results?code=${encodeURIComponent(db.party.code)}`);
+            return;
+          }
+          connectPartyStream(db.party.code, { skipInit: true });
+        } catch (err) {
+          if (err && err.status === 401) {
+            goTo('/login');
+            return;
+          }
+          if (err && err.status === 409) {
+            showToast(err.message || 'This party match has already started.');
+            setTimeout(() => goTo('/party'), 900);
+            return;
+          }
+          throw err;
         }
-      } else if (CURRENT_PAGE === 'studio') {
-        const [casesRes, lessonsRes, invitesRes] = await Promise.all([
-          API.listCases().catch(() => ({ cases: [] })),
-          API.listLessons().catch(() => ({ lessons: [] })),
-          API.listMyInvites().catch(() => ({ invites: [] })),
-        ]);
-        if (Array.isArray(casesRes.cases)) db.cases = casesRes.cases;
-        if (Array.isArray(lessonsRes.lessons)) db.lessons = lessonsRes.lessons;
-        if (Array.isArray(invitesRes.invites)) db.invites = invitesRes.invites;
-        const sub = URL_PARAMS.get('sub');
-        if (sub) state.studioSubPage = sub;
+
       } else if (CURRENT_PAGE === 'shared-trace') {
         const pathMatch = window.location.pathname.match(/^\/trace\/([^/]+)$/);
         const traceId = URL_PARAMS.get('id') || (pathMatch && pathMatch[1]) || 'tr_9f2a';
-        const [casesRes, traceRes] = await Promise.all([
-          API.listCases().catch(() => ({ cases: [] })),
-          API.getTrace(traceId).catch(() => ({ trace: null })),
-        ]);
-        if (Array.isArray(casesRes.cases)) db.cases = casesRes.cases;
-        if (traceRes.trace) {
-          const t = traceRes.trace;
-          db.sharedTraces[t.id] = {
-            id: t.id,
-            author: t.authorHandle,
-            language: t.language,
-            when: 'Saved in Supabase',
-            fileName: t.fileName,
-            caseId: t.caseId,
-            step: t.step,
-            maxSteps: t.maxSteps,
-            code: t.code,
-            isLeaked: t.isLeaked,
-          };
+        const res = await API.getPageTrace(traceId);
+        applySessionBundle(res.session);
+        if (res.linkedCase && !db.cases.some((c) => c.id === res.linkedCase.id)) {
+          db.cases.unshift(res.linkedCase);
+        }
+        if (res.trace) {
+          const t = res.trace;
+          db.sharedTraces[t.id] = t;
           state.activeTraceId = t.id;
           state.traceStep = t.step || 0;
-          const baseCase = db.cases.find((c) => c.id === t.caseId) || db.cases[0] || { id: t.caseId, tests: [] };
+          const baseCase = res.linkedCase || { id: t.caseId, tests: [] };
           const wTrace = await window.runCodeInIsolatedWorker(baseCase, t.code, 3000, {
             mode: 'trace',
             language: (t.language || 'javascript').toLowerCase(),
@@ -518,20 +951,187 @@
             state.traceStep = Math.min(state.traceStep, wTrace.trace.length - 1);
           }
         }
-      } else if (CURRENT_PAGE === 'stats') {
-        const [casesRes, partyRes, heatmapRes] = await Promise.all([
-          API.listCases().catch(() => ({ cases: [] })),
-          API.getLatestParty().catch(() => ({ party: null })),
-          API.getHeatmap().catch(() => ({ heatmap: null })),
-        ]);
-        if (Array.isArray(casesRes.cases)) db.cases = casesRes.cases;
-        if (partyRes.party) db.party = { ...db.party, ...partyRes.party };
-        if (heatmapRes.heatmap) db.heatmap = heatmapRes.heatmap;
+
       } else if (CURRENT_PAGE === 'settings') {
-        const { settings } = await API.getSettings().catch(() => ({ settings: null }));
-        if (settings) {
-          Object.assign(db.session.user, settings);
-          applyTheme(db.session.user.theme);
+        try {
+          const res = await API.getPageSettings();
+          applySessionBundle(res.session);
+        } catch (err) {
+          if (err && err.status === 401) {
+            goTo('/login');
+            return;
+          }
+          throw err;
+        }
+
+      } else {
+        const isSignedIn = await loadSessionFromApi();
+        if (!isSignedIn && PROTECTED_ROUTES.includes(CURRENT_PAGE)) {
+          goTo('/login');
+          return;
+        }
+
+        if (CURRENT_PAGE === 'case-overview' || CURRENT_PAGE === 'case-results') {
+          const id = URL_PARAMS.get('id') || URL_PARAMS.get('case');
+          if (id) {
+            const { case: item } = await API.getCase(id);
+            if (item) {
+              const idx = db.cases.findIndex((c) => c.id === item.id);
+              if (idx >= 0) db.cases[idx] = item;
+              else db.cases.unshift(item);
+              state.activeCaseId = item.id;
+            }
+          } else {
+            const res = await API.listCasesPage({ limit: 1, offset: 0 });
+            if (Array.isArray(res.cases) && res.cases[0]) {
+              db.cases = res.cases;
+              state.activeCaseId = res.cases[0].id;
+            }
+          }
+          if (CURRENT_PAGE === 'case-results') {
+            try {
+              const cachedSub = sessionStorage.getItem('ca_last_submission');
+              if (cachedSub) state.lastSubmissionResult = JSON.parse(cachedSub);
+            } catch {}
+            if (state.activeCaseId && isSignedIn) {
+              API.getCaseSolutions(state.activeCaseId)
+                .then((solRes) => {
+                  if (Array.isArray(solRes.solutions)) {
+                    state.caseCommunitySolutions = solRes.solutions;
+                    renderApp();
+                  }
+                })
+                .catch(() => {});
+            }
+          }
+        } else if (CURRENT_PAGE === 'arena') {
+          const caseId = URL_PARAMS.get('case') || (db.cases[0] && db.cases[0].id);
+          const mode = URL_PARAMS.get('mode') === 'party' ? 'party' : 'solo';
+          const partyCode = URL_PARAMS.get('code');
+          const langParam = URL_PARAMS.get('lang');
+          state.arenaMode = mode;
+
+          if (caseId) {
+            const { case: item } = await API.getCase(caseId);
+            if (item) {
+              if (langParam && Array.isArray(item.availableLanguages) && item.availableLanguages.includes(langParam)) {
+                item.activeLanguage = langParam;
+                const langDraft = item.draftsByLang && item.draftsByLang[langParam];
+                item.draftCode = (langDraft && langDraft.draftCode) || (item.starterCodeByLang && item.starterCodeByLang[langParam]) || item.starterCode;
+                item.starterCode = (item.starterCodeByLang && item.starterCodeByLang[langParam]) || item.starterCode;
+                item.solutionCode = (item.solutionCodeByLang && item.solutionCodeByLang[langParam]) || item.solutionCode;
+                item.fnSignature = (item.fnSignatureByLang && item.fnSignatureByLang[langParam]) || item.fnSignature;
+              }
+              const idx = db.cases.findIndex((c) => c.id === item.id);
+              if (idx >= 0) db.cases[idx] = item;
+              else db.cases.unshift(item);
+              state.activeCaseId = item.id;
+            }
+          }
+          if (mode === 'party' && partyCode) {
+            const { party } = await API.getParty(partyCode).catch(() => ({ party: null }));
+            if (party) {
+              db.party = { ...db.party, ...party };
+              let remainingSec = (party.timerMinutes || 20) * 60;
+              if (party.endsAt) {
+                remainingSec = Math.max(0, Math.floor((new Date(party.endsAt).getTime() - Date.now()) / 1000));
+              }
+              startPartyMatchCountdown(Math.max(1, Math.ceil(remainingSec / 60)));
+              state.partyMatchRemainingSec = remainingSec;
+            }
+          }
+          const active = getActiveCase();
+          if (active) {
+            ensureIdeHistory(active);
+            state.vizSelectedTestId = active.tests && active.tests[0] ? active.tests[0].id : 'custom';
+            await refreshArenaWorkerTrace('run');
+          }
+        } else if (CURRENT_PAGE === 'lesson-overview' || CURRENT_PAGE === 'lesson-display') {
+          const lessonId = URL_PARAMS.get('id') || URL_PARAMS.get('lesson');
+          const modId = URL_PARAMS.get('module');
+          if (lessonId) {
+            const { lesson } = await API.getLesson(lessonId);
+            if (lesson) {
+              const idx = db.lessons.findIndex((l) => l.id === lesson.id);
+              if (idx >= 0) db.lessons[idx] = lesson;
+              else db.lessons.unshift(lesson);
+              state.activeLessonId = lesson.id;
+            }
+          } else {
+            const res = await API.listLessonsPage({ limit: 1, offset: 0 });
+            if (res.lessons && res.lessons[0]) {
+              const { lesson } = await API.getLesson(res.lessons[0].id);
+              if (lesson) {
+                db.lessons = [lesson];
+                state.activeLessonId = lesson.id;
+              }
+            }
+          }
+          const lesson = getActiveLesson();
+          if (lesson) {
+            const prog = getLessonProgress(lesson);
+            if (modId) state.activeModuleId = modId;
+            else if (prog.resumeModule) state.activeModuleId = prog.resumeModule.id;
+            const mod = getActiveModule();
+            if (mod) {
+              ensureLessonModuleFields(mod);
+              state.lessonPatched = evaluateLessonModuleCode(mod, mod.code);
+              if (CURRENT_PAGE === 'lesson-display' && typeof window.runLessonSimulation === 'function') {
+                await window.runLessonSimulation({ silent: true, startAtFirstStep: true });
+              }
+            }
+          }
+        } else if (CURRENT_PAGE === 'studio-case-editor') {
+          const editMatch = window.location.pathname.match(/^\/studio\/cases\/([^/]+)\/edit$/);
+          const editId = (editMatch && decodeURIComponent(editMatch[1])) || URL_PARAMS.get('id');
+          if (editId) {
+            const { case: item } = await API.getCase(editId);
+            if (item) {
+              const idx = db.cases.findIndex((c) => c.id === item.id);
+              if (idx >= 0) db.cases[idx] = item;
+              else db.cases.unshift(item);
+            }
+            if (typeof window.openStudioEditCaseForm === 'function') window.openStudioEditCaseForm(editId);
+          } else if (typeof window.openStudioNewCaseForm === 'function') {
+            window.openStudioNewCaseForm();
+          }
+          state.studioSubPage = 'case-form';
+        } else if (CURRENT_PAGE === 'studio-lesson-editor') {
+          const editMatch = window.location.pathname.match(/^\/studio\/lessons\/([^/]+)\/edit$/);
+          const editId = (editMatch && decodeURIComponent(editMatch[1])) || URL_PARAMS.get('id');
+          if (editId) {
+            const { lesson } = await API.getLesson(editId);
+            if (lesson) {
+              const idx = db.lessons.findIndex((l) => l.id === lesson.id);
+              if (idx >= 0) db.lessons[idx] = lesson;
+              else db.lessons.unshift(lesson);
+            }
+            if (typeof window.openStudioEditLessonForm === 'function') window.openStudioEditLessonForm(editId);
+          } else if (typeof window.openStudioNewLessonForm === 'function') {
+            window.openStudioNewLessonForm();
+          }
+          state.studioSubPage = 'lesson-form';
+        } else if (CURRENT_PAGE === 'party-results') {
+          const requestedCode = URL_PARAMS.get('code');
+          if (requestedCode) {
+            const res = await API.getPagePartyResults(requestedCode).catch(() => null);
+            if (res && res.party) {
+              db.party = { ...db.party, ...res.party };
+              if (res.activeCase) {
+                const idx = db.cases.findIndex((c) => c.id === res.activeCase.id);
+                if (idx >= 0) db.cases[idx] = { ...db.cases[idx], ...res.activeCase };
+                else db.cases.unshift(res.activeCase);
+                state.activeCaseId = res.activeCase.id;
+              }
+            }
+          } else {
+            const { party } = await API.getLatestParty().catch(() => ({ party: null }));
+            if (party) db.party = { ...db.party, ...party };
+          }
+          try {
+            const cachedPartyRes = sessionStorage.getItem('ca_last_party_result');
+            if (cachedPartyRes) state.lastPartyMatchResult = JSON.parse(cachedPartyRes);
+          } catch {}
         }
       }
     } catch (err) {
@@ -543,22 +1143,33 @@
     renderDrawer();
   }
 
-  // MPA navigation
+  // MPA navigation (guards unsaved Lesson Play IDE changes with centered confirmation modal)
   window.navigate = function (page) {
-    if ((!db.session || !db.session.signedIn) && PROTECTED_ROUTES.includes(page)) {
-      goTo('/login');
+    const proceed = () => {
+      if ((!db.session || !db.session.signedIn) && PROTECTED_ROUTES.includes(page)) {
+        goTo('/login');
+        return;
+      }
+      const target = PAGE_TO_PATH[page] || '/';
+      if (page === 'party-lobby' && db.party?.code) {
+        goTo(`/party-lobby?code=${encodeURIComponent(db.party.code)}`);
+        return;
+      }
+      if (page === 'shared-trace' && state.activeTraceId) {
+        goTo(`/trace/${encodeURIComponent(state.activeTraceId)}`);
+        return;
+      }
+      goTo(target);
+    };
+    if (
+      CURRENT_PAGE === 'lesson-display' &&
+      state.lessonCodeDirty &&
+      typeof window.confirmLessonUnsavedLeave === 'function'
+    ) {
+      window.confirmLessonUnsavedLeave('Leave Lesson Editor?', proceed);
       return;
     }
-    const target = PAGE_TO_PATH[page] || '/';
-    if (page === 'party-lobby' && db.party?.code) {
-      goTo(`/party-lobby?code=${encodeURIComponent(db.party.code)}`);
-      return;
-    }
-    if (page === 'shared-trace' && state.activeTraceId) {
-      goTo(`/trace/${encodeURIComponent(state.activeTraceId)}`);
-      return;
-    }
-    goTo(target);
+    proceed();
   };
 
   window.openCaseOverview = function (caseId) {
@@ -812,27 +1423,42 @@
       if (!mod) return;
       ensureLessonModuleFields(mod);
       const lang = mod.activeLanguage || 'javascript';
-      const pseudoCase = {
-        id: mod.id === 'm5' ? 'case_tree_dfs' : mod.id === 'm6' ? 'case_cyclic_trap' : mod.id === 'm7' ? 'case_closure_cache' : 'case_tail_leak',
-        tests: [{ id: 'lt1', inputValues: mod.inputNodes || [10, 20, 30] }],
-      };
+      const isPointerLesson = typeof window.isPointerMemoryLesson === 'function' ? window.isPointerMemoryLesson(mod) : false;
+      const pseudoCase = isPointerLesson
+        ? {
+            id: mod.id === 'm5' ? 'case_tree_dfs' : mod.id === 'm6' ? 'case_cyclic_trap' : mod.id === 'm7' ? 'case_closure_cache' : 'case_tail_leak',
+            crimeScene: true,
+            tests: [{ id: 'lt1', inputValues: mod.inputNodes || [10, 20, 30] }],
+          }
+        : {
+            id: `lesson_mod_${mod.id}`,
+            crimeScene: false,
+            tests: [{ id: 'lt1', args: [mod.inputNodes || [1, 2, 3]], paramNames: ['input'] }],
+          };
       const workerOut = await window.runCodeInIsolatedWorker(pseudoCase, mod.code, 3000, {
         mode: 'trace',
         language: lang,
-        vizInput: { values: mod.inputNodes || [10, 20, 30] },
+        vizInput: isPointerLesson ? { values: mod.inputNodes || [10, 20, 30] } : { args: [mod.inputNodes || [1, 2, 3]] },
       });
       if (workerOut.runtimeShapes) state.lessonRuntimeShapes = workerOut.runtimeShapes;
       if (Array.isArray(workerOut.trace) && workerOut.trace.length > 0) {
-        state.lessonTrace = workerOut.trace;
+        state.lessonTrace = isPointerLesson
+          ? workerOut.trace
+          : workerOut.trace.map((s) => ({ ...s, isLeaked: false }));
         if (startAtFirstStep) {
           state.lessonStep = 0;
         } else {
-          const errIdx = workerOut.trace.findIndex((s) => s.error || s.isLeaked);
-          state.lessonStep = errIdx >= 0 ? errIdx : workerOut.trace.length - 1;
+          const errIdx = state.lessonTrace.findIndex((s) => s.error || s.isLeaked);
+          state.lessonStep = errIdx >= 0 ? errIdx : state.lessonTrace.length - 1;
         }
       }
       const lastSnap = state.lessonTrace[state.lessonTrace.length - 1];
-      const isClean = Boolean(workerOut.ok && lastSnap && !lastSnap.isLeaked && !lastSnap.error);
+      const isClean = Boolean(
+        workerOut.ok &&
+          lastSnap &&
+          !lastSnap.error &&
+          (!isPointerLesson || !lastSnap.isLeaked)
+      );
       state.lessonPatched = isClean;
       state.lessonHasRun = true;
       if (!silent) {
@@ -841,15 +1467,15 @@
           !workerOut.ok
             ? `Compiler Error: ${workerOut.error}`
             : isClean
-            ? `${workerOut.compiler || 'Sandbox'}: Clean execution · 0 Memory Leaks ✓`
-            : `${workerOut.compiler || 'Sandbox'}: Memory Leak / Bug Detected at Step ${state.lessonStep + 1}`
+            ? `${workerOut.compiler || 'Runner'}: Code ran cleanly ✓`
+            : `${workerOut.compiler || 'Runner'}: Issue detected at Step ${state.lessonStep + 1}`
         );
       }
       renderApp();
     };
     const loader = window.CodeArenaLoader;
     if (!silent && loader) {
-      return loader.withAction('lesson-run', 'Running simulation...', exec);
+      return loader.withAction('lesson-run', 'Running code...', exec);
     }
     return exec();
   };
@@ -935,91 +1561,6 @@
     }
   };
 
-  // AI Step Explanation Modal -> POST /api/v1/ai/explain-step
-  window.openAiStepExplanationModal = async function () {
-    if (state.arenaMode === 'party') {
-      showToast('AI & Crime Scene helpers are disabled in competitive Party matches');
-      return;
-    }
-    if (!requireAuth('use Gemini AI Step Explanations')) return;
-
-    const c = getActiveCase();
-    if (!state.arenaTrace || state.arenaTrace.length === 0) {
-      state.arenaTrace = generateExecutionTrace(c, c.draftCode);
-    }
-    const stepIdx = Math.max(0, Math.min(state.arenaTrace.length - 1, state.arenaStep));
-    const snap = state.arenaTrace[stepIdx];
-    const codeLines = c.draftCode.split('\n');
-    const activeCodeLine = (codeLines[snap.line - 1] || '').trim();
-
-    const loadingId = 'ai_loading_' + Date.now();
-    if (!Array.isArray(db.aiStepExplanations)) db.aiStepExplanations = [];
-    db.aiStepExplanations.unshift({
-      id: loadingId,
-      caseId: c.id,
-      caseTitle: c.title,
-      stepNumber: stepIdx + 1,
-      totalSteps: state.arenaTrace.length,
-      line: snap.line,
-      isLeaked: snap.isLeaked,
-      timestamp: 'Analyzing...',
-      markdown: `## Analyzing Step ${stepIdx + 1}...\n\n> Inspecting active line, local variables, Call Stack, and Heap state...`,
-    });
-    state.activeAiExplanationId = loadingId;
-    state.aiModalOpen = true;
-    renderModal();
-
-    try {
-      const data = await API.explainStep({
-        caseId: c.id,
-        caseTitle: c.title,
-        stepNumber: stepIdx + 1,
-        totalSteps: state.arenaTrace.length,
-        line: snap.line,
-        activeCodeLine,
-        code: c.draftCode,
-        callStack: snap.callStack.map((f) => ({
-          fnName: f.fnName,
-          locals: Object.fromEntries(
-            Object.entries(f.locals || {}).map(([k, v]) => [k, String(v)])
-          ),
-        })),
-        heap: snap.heap.map((n) => ({
-          id: String(n.id),
-          label: String(n.label),
-          val: String(n.val),
-          next: String(n.next),
-          status: String(n.status),
-        })),
-        isLeaked: !!snap.isLeaked,
-      });
-
-      const idx = db.aiStepExplanations.findIndex((e) => e.id === loadingId);
-      const record = { ...data, markdown: data.markdown };
-      if (idx >= 0) db.aiStepExplanations[idx] = record;
-      else db.aiStepExplanations.unshift(record);
-      state.activeAiExplanationId = record.id;
-      renderModal();
-    } catch (err) {
-      const idx = db.aiStepExplanations.findIndex((e) => e.id === loadingId);
-      if (idx >= 0) {
-        const rawMsg = (err && err.message) ? String(err.message) : '';
-        const isSafePublic =
-          rawMsg.length > 0 &&
-          rawMsg.length < 180 &&
-          !rawMsg.includes('{') &&
-          !rawMsg.toLowerCase().includes('gemini') &&
-          !rawMsg.toLowerCase().includes('api_key') &&
-          !rawMsg.toLowerCase().includes('.env');
-        const publicMsg = isSafePublic
-          ? rawMsg
-          : 'AI step analysis is temporarily unavailable. Please try again shortly.';
-        db.aiStepExplanations[idx].markdown = `## AI Step Analysis Unavailable\n\n> ${publicMsg}`;
-      }
-      renderModal();
-    }
-  };
-
   // Share Trace -> POST /api/v1/traces
   window.shareCurrentArenaTrace = async function () {
     const c = getActiveCase();
@@ -1043,22 +1584,166 @@
     }
   };
 
-  // Studio Case & Lesson CRUD -> Direct Supabase persistence
-  const origSaveCase = window.studioSaveCaseForm;
+  // Navigate to dedicated bookmarkable Case & Lesson Editor pages when clicked from Studio hub
+  if (CURRENT_PAGE === 'studio') {
+    window.openStudioNewCaseForm = function () {
+      goTo('/studio/cases/new');
+    };
+    window.openStudioEditCaseForm = function (caseId) {
+      goTo(`/studio/cases/${encodeURIComponent(caseId)}/edit`);
+    };
+    window.openStudioNewLessonForm = function () {
+      goTo('/studio/lessons/new');
+    };
+    window.openStudioEditLessonForm = function (lessonId) {
+      goTo(`/studio/lessons/${encodeURIComponent(lessonId)}/edit`);
+    };
+  }
+
+  // Studio Case & Lesson CRUD -> Direct Supabase persistence with strict TestKit Validation Gate
+  window.studioVerifyCaseSolution = async function () {
+    const d = state.studioCaseDraft;
+    if (!d) return false;
+    state.studioTestValidating = true;
+    state.studioCaseFormError = '';
+    renderApp();
+
+    const availLangs = getCaseAvailableLanguages(d);
+    const activeLang = availLangs.includes(state.studioCaseLangTab) ? state.studioCaseLangTab : availLangs[0];
+    const solByLang = d.solutionCodeByLang || {};
+    const sigByLang = d.fnSignatureByLang || {};
+    const jsOrTsSol = solByLang.javascript || solByLang.typescript || (activeLang === 'javascript' || activeLang === 'typescript' ? d.solutionCode : '');
+    const activeSol = solByLang[activeLang] || d.solutionCode || '';
+    const refSig = sigByLang.typescript || sigByLang.javascript || d.fnSignature || '';
+    const suiteTimeLimits = d.suiteTimeLimits || { basic: 50, complex: 150, random: 100 };
+
+    try {
+      let res;
+      if (jsOrTsSol && API && typeof API.validateCaseTests === 'function') {
+        res = await API.validateCaseTests({
+          testGeneratorCode: d.testGeneratorCode || '',
+          fnSignature: refSig,
+          suiteTimeLimits,
+          solutionCode: jsOrTsSol,
+          seed: `studio-${d.slug || 'draft'}`,
+        });
+      } else {
+        res = await window.validateTestSuiteInWorker({
+          testGeneratorCode: d.testGeneratorCode || '',
+          fnSignature: refSig,
+          suiteTimeLimits,
+          solutionCode: activeSol,
+          language: activeLang,
+          seed: `studio-${d.slug || 'draft'}`,
+        });
+      }
+
+      state.studioTestValidation = res.validation || null;
+      state.studioTestDryRun = res.dryRun || null;
+      state.studioTestValidating = false;
+
+      if (res.ok && Array.isArray(res.compiledTests) && res.compiledTests.length > 0) {
+        d.tests = res.compiledTests;
+        const firstBasic = res.compiledTests.find((t) => t.suite === 'Basic') || res.compiledTests[0];
+        if (!d.inputExample || !d.inputExample.trim()) d.inputExample = firstBasic.inputDisplay;
+        if (!d.expectedExample || !d.expectedExample.trim()) d.expectedExample = firstBasic.expectedDisplay;
+        state.studioCaseVerified = true;
+        const passed = res.dryRun ? res.dryRun.passedCount : res.compiledTests.length;
+        const total = res.dryRun ? res.dryRun.totalCount : res.compiledTests.length;
+        const maxMs = res.dryRun ? res.dryRun.maxElapsedMs.toFixed(2) : '0.00';
+        state.studioCaseVerifyReport = {
+          ok: true,
+          message: `VERIFIED · Typecheck & AST OK · ${passed}/${total} generated tests passed (peak ${maxMs}ms) ✓`,
+        };
+        showToast(`Verified ${passed}/${total} tests across Basic, Complex & Random ✓`);
+        renderApp();
+        return true;
+      } else {
+        state.studioCaseVerified = false;
+        const msg = res.error || 'Test suite validation or Reference Solution dry-run failed.';
+        state.studioCaseVerifyReport = { ok: false, message: msg };
+        showToast(msg);
+        renderApp();
+        return false;
+      }
+    } catch (err) {
+      state.studioTestValidating = false;
+      state.studioCaseVerified = false;
+      const msg = (err && err.message) || 'Validation request failed.';
+      state.studioCaseVerifyReport = { ok: false, message: msg };
+      showToast(msg);
+      renderApp();
+      return false;
+    }
+  };
+
   window.studioSaveCaseForm = async function () {
+    const d = state.studioCaseDraft;
+    if (!d) return;
+    if (!d.title || !d.title.trim()) {
+      state.studioCaseFormError = 'Case Title is required.';
+      showToast('Please enter a Case Title');
+      renderApp();
+      return;
+    }
+    if (!d.slug || !d.slug.trim()) d.slug = studioSlugify(d.title);
+    if (!d.description || !d.description.trim()) {
+      state.studioCaseFormError = 'Problem Brief / Description is required.';
+      showToast('Please enter a Problem Brief');
+      renderApp();
+      return;
+    }
+    if (!d.testGeneratorCode || !d.testGeneratorCode.trim()) {
+      state.studioCaseFormError = 'Test Suite Generator Code is required (must define Basic, Complex, and Random suites).';
+      showToast('Write test generator code before saving');
+      renderApp();
+      return;
+    }
+
+    // Strict production gate: validate TypeScript types, AST structure (Basic + Complex + Random),
+    // and ensure Reference Solution passes 100% of generated tests within suite time limits!
+    const verified = await window.studioVerifyCaseSolution();
+    if (!verified) {
+      state.studioCaseFormError =
+        (state.studioCaseVerifyReport && state.studioCaseVerifyReport.message) ||
+        'Cannot save case: test generator validation or reference solution dry-run failed.';
+      renderApp();
+      return;
+    }
+
     const mode = state.studioCaseFormMode;
-    const draftCopy = state.studioCaseDraft ? structuredClone(state.studioCaseDraft) : null;
-    if (typeof origSaveCase === 'function') origSaveCase();
-    if (!state.studioCaseFormError && draftCopy && db.session?.signedIn) {
+    const draftCopy = structuredClone(state.studioCaseDraft);
+    draftCopy.suiteTimeLimits = draftCopy.suiteTimeLimits || { basic: 50, complex: 150, random: 100 };
+    if (mode === 'create' || !draftCopy.draftCode) draftCopy.draftCode = draftCopy.starterCode;
+
+    if (db.session?.signedIn) {
       try {
         if (mode === 'edit') await API.updateCase(draftCopy.id, draftCopy);
         else await API.createCase(draftCopy);
-        const refreshed = await API.listCases();
+        state.studioCaseFormError = '';
+        showToast(mode === 'edit' ? `Updated "${draftCopy.title}" ✓` : `Published "${draftCopy.title}" ✓`);
+        if (CURRENT_PAGE === 'studio-case-editor') {
+          goTo('/studio?sub=cases-list');
+          return;
+        }
+        const refreshed = await API.listCases(true);
         if (Array.isArray(refreshed.cases)) db.cases = refreshed.cases;
+        state.studioSubPage = 'cases-list';
         renderApp();
       } catch (err) {
-        showToast('Database sync error: ' + err.message);
+        if (err && err.payload && err.payload.validation) {
+          state.studioTestValidation = err.payload.validation;
+        }
+        if (err && err.payload && err.payload.dryRun) {
+          state.studioTestDryRun = err.payload.dryRun;
+        }
+        state.studioCaseFormError = err.message || 'Database sync error';
+        showToast('Save blocked: ' + state.studioCaseFormError);
+        renderApp();
       }
+    } else {
+      state.studioCaseFormError = 'Sign in to save cases to CodeArena.';
+      renderApp();
     }
   };
 
@@ -1079,7 +1764,11 @@
       try {
         if (mode === 'edit') await API.updateLesson(draftCopy.id, draftCopy);
         else await API.createLesson(draftCopy);
-        const refreshed = await API.listLessons();
+        if (CURRENT_PAGE === 'studio-lesson-editor') {
+          goTo('/studio?sub=lessons-list');
+          return;
+        }
+        const refreshed = await API.listLessons(true);
         if (Array.isArray(refreshed.lessons)) db.lessons = refreshed.lessons;
         renderApp();
       } catch (err) {
@@ -1140,15 +1829,89 @@
         goTo(`/party-lobby?code=${encodeURIComponent(party.code)}`);
       }
     } catch (err) {
+      if (err && err.payload && err.payload.redirectTo === 'arena' && err.payload.party && err.payload.party.caseId) {
+        const p = err.payload.party;
+        showToast(err.message);
+        const qs = new URLSearchParams({
+          case: p.caseId,
+          mode: 'party',
+          code: p.code,
+          lang: p.language || 'javascript',
+        });
+        goTo(`/arena?${qs.toString()}`);
+        return;
+      }
       showToast(err.message);
     }
   };
 
   window.leavePartyAction = async function () {
-    if (db.party?.code) {
-      await API.leaveParty(db.party.code).catch(() => {});
+    const code = (db.party && db.party.code) || (db.activeParty && db.activeParty.code);
+    if (code) {
+      await API.leaveParty(code).catch(() => {});
     }
+    db.activeParty = null;
     goTo('/party');
+  };
+
+  window.rejoinActivePartyAction = function () {
+    const ap = db.activeParty;
+    if (!ap || !ap.code) return;
+    if (ap.status === 'IN_PROGRESS' && ap.caseId) {
+      const qs = new URLSearchParams({
+        case: ap.caseId,
+        mode: 'party',
+        code: ap.code,
+        lang: ap.language || 'javascript',
+      });
+      goTo(`/arena?${qs.toString()}`);
+      return;
+    }
+    goTo(`/party-lobby?code=${encodeURIComponent(ap.code)}`);
+  };
+
+  window.leaveActivePartyBannerAction = async function () {
+    const ap = db.activeParty;
+    if (!ap || !ap.code) return;
+    await API.leaveParty(ap.code).catch(() => {});
+    db.activeParty = null;
+    showToast(`Left party room ${ap.code}`);
+    renderApp();
+  };
+
+  window.copyPartyInviteLink = async function (code) {
+    const roomCode = String(code || (db.party && db.party.code) || '').trim().toUpperCase();
+    if (!roomCode) return;
+    const shareUrl = `${window.location.origin}/party?join=${encodeURIComponent(roomCode)}`;
+    let copied = false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(shareUrl);
+        copied = true;
+      }
+    } catch {}
+    if (!copied) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = shareUrl;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.select();
+        copied = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {}
+    }
+    state.partyCopied = copied;
+    showToast(copied ? `Copied invite link: ${shareUrl}` : `Share link: ${shareUrl}`);
+    renderApp();
+    if (copied) {
+      setTimeout(() => {
+        state.partyCopied = false;
+        renderApp();
+      }, 2500);
+    }
   };
 
   window.startPartyMatchAction = async function () {
@@ -1179,12 +1942,37 @@
     }
   };
 
+  window.refreshPartyResults = async function () {
+    const code = URL_PARAMS.get('code') || db.party?.code;
+    if (!code || state.partyResultsRefreshing) return;
+    state.partyResultsRefreshing = true;
+    renderApp();
+    try {
+      const res = await API.getPagePartyResults(code);
+      if (res && res.party) {
+        db.party = { ...db.party, ...res.party };
+        if (res.activeCase) {
+          const idx = db.cases.findIndex((c) => c.id === res.activeCase.id);
+          if (idx >= 0) db.cases[idx] = { ...db.cases[idx], ...res.activeCase };
+          else db.cases.unshift(res.activeCase);
+          state.activeCaseId = res.activeCase.id;
+        }
+        showToast('Party results refreshed ✓');
+      }
+    } catch (err) {
+      showToast('Refresh failed: ' + (err?.message || 'Unknown error'));
+    } finally {
+      state.partyResultsRefreshing = false;
+      renderApp();
+    }
+  };
+
   window.switchPartyTeam = async function (targetTeam) {
     if (!db.session?.signedIn || !db.party?.code) return;
     try {
-      const { party } = await API.switchPartyTeam(db.party.code, targetTeam);
-      if (party) {
-        db.party = { ...db.party, ...party };
+      const res = await API.switchPartyTeam(db.party.code, targetTeam);
+      if (res && res.id && res.team) {
+        applyPartyMemberTeamDelta(res.id, res.team, res.member);
         showToast(`Switched to Team ${targetTeam === 'ALPHA' ? 'Alpha' : 'Bravo'}`);
         renderApp();
       }
@@ -1196,9 +1984,9 @@
   window.togglePartyReadyState = async function () {
     if (!db.session?.signedIn || !db.party?.code) return;
     try {
-      const { party } = await API.togglePartyReady(db.party.code);
-      if (party) {
-        db.party = { ...db.party, ...party };
+      const res = await API.togglePartyReady(db.party.code);
+      if (res && res.id !== undefined) {
+        applyPartyMemberReadyDelta(res.id, res.ready);
         renderApp();
       }
     } catch (err) {

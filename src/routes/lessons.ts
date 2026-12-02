@@ -6,6 +6,8 @@ import { nanoid } from 'nanoid';
 import { getDb, schema } from '../db/index.js';
 import type { SupportedLanguage } from '../db/schema.js';
 import { requireAuth, type AppVariables } from '../middleware/auth.js';
+import { jsonWithEtag, parsePagination } from '../lib/http.js';
+import { queryLeanLessons } from '../lib/queries.js';
 
 export const lessonsRoutes = new Hono<{ Variables: AppVariables }>();
 
@@ -124,26 +126,24 @@ function formatLessonDto(
 }
 
 lessonsRoutes.get('/', async (c) => {
-  const db = getDb();
   const user = c.get('user');
-  const lessonsRows = await db.select().from(schema.lessons).orderBy(asc(schema.lessons.createdAt));
-  const modulesRows = await db
-    .select()
-    .from(schema.lessonModules)
-    .orderBy(asc(schema.lessonModules.orderIndex));
-  const userProgress = user
-    ? await db.select().from(schema.lessonProgress).where(eq(schema.lessonProgress.userId, user.id))
-    : [];
-  const progressMap = new Map(userProgress.map((p) => [p.moduleId, p]));
+  const { limit, offset } = parsePagination(c, 20, 100);
+  const page = await queryLeanLessons({
+    user,
+    limit,
+    offset,
+    search: c.req.query('search'),
+    difficulty: c.req.query('difficulty'),
+    mine: c.req.query('mine') === '1' || c.req.query('mine') === 'true',
+  });
 
-  const payload = lessonsRows.map((l) =>
-    formatLessonDto(
-      l,
-      modulesRows.filter((m) => m.lessonId === l.id),
-      progressMap
-    )
-  );
-  return c.json({ lessons: payload });
+  const payload = { lessons: page.items, ...page };
+  if (!user) {
+    return jsonWithEtag(c, payload, {
+      cacheControl: 'public, max-age=30, stale-while-revalidate=60',
+    });
+  }
+  return c.json(payload);
 });
 
 lessonsRoutes.get('/:id', async (c) => {
@@ -151,23 +151,24 @@ lessonsRoutes.get('/:id', async (c) => {
   const db = getDb();
   const user = c.get('user');
 
-  const [lesson] = await db
-    .select()
-    .from(schema.lessons)
-    .where(eq(schema.lessons.id, lessonId))
-    .limit(1);
+  const [lessonRows, mods, userProgress] = await Promise.all([
+    db.select().from(schema.lessons).where(eq(schema.lessons.id, lessonId)).limit(1),
+    db
+      .select()
+      .from(schema.lessonModules)
+      .where(eq(schema.lessonModules.lessonId, lessonId))
+      .orderBy(asc(schema.lessonModules.orderIndex)),
+    user
+      ? db.select().from(schema.lessonProgress).where(eq(schema.lessonProgress.userId, user.id))
+      : Promise.resolve([]),
+  ]);
+  const lesson = lessonRows[0];
   if (!lesson) return c.json({ error: 'Lesson not found' }, 404);
 
-  const mods = await db
-    .select()
-    .from(schema.lessonModules)
-    .where(eq(schema.lessonModules.lessonId, lessonId))
-    .orderBy(asc(schema.lessonModules.orderIndex));
-  const userProgress = user
-    ? await db.select().from(schema.lessonProgress).where(eq(schema.lessonProgress.userId, user.id))
-    : [];
   const progressMap = new Map(userProgress.map((p) => [p.moduleId, p]));
-
+  if (!user) {
+    c.header('Cache-Control', 'public, max-age=30, stale-while-revalidate=60');
+  }
   return c.json({ lesson: formatLessonDto(lesson, mods, progressMap) });
 });
 

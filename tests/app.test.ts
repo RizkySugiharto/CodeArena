@@ -2,15 +2,24 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { parseEnv, parseGeminiModels } from '../src/env.js';
-import { buildAiCacheKey, classifyPublicAiError } from '../src/routes/ai.js';
+import { parseEnv } from '../src/env.js';
 import { partyBus } from '../src/realtime/partyBus.js';
 import {
+  canAccessPartyLobby,
   canStartPartyMatch,
   pickRandomAvailableTeam,
   sanitizeChatText,
 } from '../src/routes/parties.js';
-import { PAGE_ROUTES } from '../src/app.js';
+import { createApp, PAGE_ROUTES } from '../src/app.js';
+import { ALL_SEED_CASES, ALL_SEED_LESSONS } from '../src/db/seed.js';
+import { buildSeedTestGeneratorCode, suiteLimitsForDifficulty } from '../src/db/seeds/test-generators.js';
+import { validateAndCompileCaseTests, validateTestGenerator } from '../src/lib/testkit.js';
+import { paginatedEnvelope } from '../src/lib/http.js';
+import { verifyCsrfRequest } from '../src/middleware/security.js';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const randomTests = require('../public/random-tests.js');
 
 const VALID_ENV = {
   NODE_ENV: 'test',
@@ -20,20 +29,15 @@ const VALID_ENV = {
   BETTER_AUTH_URL: 'http://localhost:3000',
   GOOGLE_CLIENT_ID: 'google-client-id.apps.googleusercontent.com',
   GOOGLE_CLIENT_SECRET: 'google-client-secret',
-  GEMINI_API_KEY: 'AIza-test-key',
-  GEMINI_MODEL: 'gemini-2.5-flash',
+  GITHUB_CLIENT_ID: 'github-client-id',
+  GITHUB_CLIENT_SECRET: 'github-client-secret',
 };
 
-test('parseEnv accepts complete valid configuration', () => {
+test('parseEnv accepts complete valid configuration without AI keys', () => {
   const parsed = parseEnv(VALID_ENV);
   assert.equal(parsed.PORT, 3000);
-  assert.equal(parsed.GEMINI_MODEL, 'gemini-2.5-flash');
   assert.equal(parsed.GOOGLE_CLIENT_ID, VALID_ENV.GOOGLE_CLIENT_ID);
-});
-
-test('parseEnv rejects missing GEMINI_MODEL (no default value)', () => {
-  const { GEMINI_MODEL: _omitted, ...missingModel } = VALID_ENV;
-  assert.throws(() => parseEnv(missingModel), /GEMINI_MODEL/);
+  assert.equal(parsed.GITHUB_CLIENT_ID, VALID_ENV.GITHUB_CLIENT_ID);
 });
 
 test('parseEnv rejects missing GOOGLE_CLIENT_ID or GOOGLE_CLIENT_SECRET', () => {
@@ -43,10 +47,8 @@ test('parseEnv rejects missing GOOGLE_CLIENT_ID or GOOGLE_CLIENT_SECRET', () => 
   assert.throws(() => parseEnv(missingSecret), /GOOGLE_CLIENT_SECRET/);
 });
 
-test('parseEnv rejects missing GEMINI_API_KEY or DATABASE_URL', () => {
-  const { GEMINI_API_KEY: _k, ...missingKey } = VALID_ENV;
+test('parseEnv rejects missing DATABASE_URL', () => {
   const { DATABASE_URL: _d, ...missingDb } = VALID_ENV;
-  assert.throws(() => parseEnv(missingKey), /GEMINI_API_KEY/);
   assert.throws(() => parseEnv(missingDb), /DATABASE_URL/);
 });
 
@@ -59,6 +61,19 @@ test('every multi-page route in PAGE_ROUTES maps to an existing HTML file in pub
   assert.equal(existsSync(join(process.cwd(), 'public', 'visualizer.js')), true);
   assert.equal(existsSync(join(process.cwd(), 'public', 'intellisense.js')), true);
   assert.equal(existsSync(join(process.cwd(), 'public', 'skeleton.js')), true);
+  assert.equal(existsSync(join(process.cwd(), 'public', 'testkit.js')), true);
+  assert.equal(existsSync(join(process.cwd(), 'public', 'docs.html')), true);
+  assert.equal(existsSync(join(process.cwd(), 'public', 'docs.js')), true);
+  assert.equal(PAGE_ROUTES['/docs'], 'docs.html');
+});
+
+test('canAccessPartyLobby blocks non-members once started and redirects members', () => {
+  assert.deepEqual(canAccessPartyLobby('WAITING', false), { ok: true, action: 'LOBBY' });
+  assert.deepEqual(canAccessPartyLobby('WAITING', true), { ok: true, action: 'LOBBY' });
+  assert.deepEqual(canAccessPartyLobby('IN_PROGRESS', true), { ok: true, action: 'REDIRECT_ARENA' });
+  assert.equal(canAccessPartyLobby('IN_PROGRESS', false).ok, false);
+  assert.deepEqual(canAccessPartyLobby('FINISHED', true), { ok: true, action: 'REDIRECT_RESULTS' });
+  assert.equal(canAccessPartyLobby('FINISHED', false).ok, false);
 });
 
 test('canStartPartyMatch enforces both Team Alpha and Team Bravo have players and are 100% ready', () => {
@@ -86,28 +101,6 @@ test('sanitizeChatText strips HTML tags while preserving plain text and emojis',
   assert.equal(sanitizeChatText('<script>alert(1)</script>'), 'alert(1)');
 });
 
-test('buildAiCacheKey produces deterministic SHA-256 hashes', () => {
-  const payload = {
-    caseId: 'case_tail_leak',
-    caseTitle: 'Linked List Tail Leak',
-    stepNumber: 5,
-    totalSteps: 6,
-    line: 5,
-    activeCodeLine: 'return head;',
-    code: 'function removeTail(head) { return head; }',
-    callStack: [{ fnName: 'removeTail', locals: { head: '0x1000' } }],
-    heap: [{ id: '0x1000', label: 'ListNode 0x1000', val: '10', next: 'null', status: 'healthy' }],
-    isLeaked: true,
-  };
-  const h1 = buildAiCacheKey('gemini-2.5-flash', payload);
-  const h2 = buildAiCacheKey('gemini-2.5-flash', payload);
-  const h3 = buildAiCacheKey('gemini-2.5-pro', payload);
-
-  assert.equal(h1.length, 64);
-  assert.equal(h1, h2);
-  assert.notEqual(h1, h3);
-});
-
 test('partyBus publishes and unsubscribes room events including CHAT_MESSAGE', () => {
   const received: string[] = [];
   const unsub = partyBus.subscribe('CA-7K2M', (ev) => {
@@ -131,28 +124,270 @@ test('partyBus publishes and unsubscribes room events including CHAT_MESSAGE', (
   assert.deepEqual(received, ['CHAT_MESSAGE']);
 });
 
-test('parseGeminiModels parses comma-separated models left-to-right and deduplicates', () => {
-  assert.deepEqual(
-    parseGeminiModels(' gemini-2.5-flash , gemini-2.0-flash, gemini-2.5-flash , gemini-2.5-flash-lite '),
-    ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-2.5-flash-lite']
-  );
-  const parsed = parseEnv({
-    ...VALID_ENV,
-    GEMINI_MODEL: 'gemini-2.5-flash, gemini-2.0-flash',
-  });
-  assert.deepEqual(parsed.GEMINI_MODELS, ['gemini-2.5-flash', 'gemini-2.0-flash']);
+test('seed data provides 100+ unique cases and 50+ unique lessons from Beginner to Master/Machine Engineering', () => {
+  assert.ok(ALL_SEED_CASES.length >= 100, `Expected >= 100 cases, got ${ALL_SEED_CASES.length}`);
+  assert.ok(ALL_SEED_LESSONS.length >= 50, `Expected >= 50 lessons, got ${ALL_SEED_LESSONS.length}`);
+
+  const caseIds = new Set(ALL_SEED_CASES.map((c) => c.id));
+  const caseSlugs = new Set(ALL_SEED_CASES.map((c) => c.slug));
+  assert.equal(caseIds.size, ALL_SEED_CASES.length, 'Case IDs must be unique');
+  assert.equal(caseSlugs.size, ALL_SEED_CASES.length, 'Case slugs must be unique');
+
+  const diffs = new Set(ALL_SEED_CASES.map((c) => c.difficulty));
+  for (const tier of ['EASY', 'MEDIUM', 'HARD', 'BOSS']) {
+    assert.ok(diffs.has(tier as 'EASY' | 'MEDIUM' | 'HARD' | 'BOSS'), `Missing case difficulty tier: ${tier}`);
+  }
+
+  const lessonIds = new Set(ALL_SEED_LESSONS.map((l) => l.id));
+  assert.equal(lessonIds.size, ALL_SEED_LESSONS.length, 'Lesson IDs must be unique');
 });
 
-test('classifyPublicAiError never leaks upstream JSON, model names, or .env hints', () => {
-  const err503 = classifyPublicAiError(
-    new Error('{"error":{"code":503,"message":"This model is currently experiencing high demand.","status":"UNAVAILABLE"}}')
-  );
-  assert.equal(err503.status, 503);
-  assert.equal(err503.message.includes('{'), false);
-  assert.equal(err503.message.toLowerCase().includes('gemini'), false);
-  assert.equal(err503.message.toLowerCase().includes('.env'), false);
+test('verifyCsrfRequest enforces Origin, Sec-Fetch-Site, and double-submit CSRF tokens', () => {
+  const allowed = new Set(['https://codearena.vercel.app']);
+  const token = 'a'.repeat(64);
 
-  const err429 = classifyPublicAiError(new Error('429 RESOURCE_EXHAUSTED quota exceeded'));
-  assert.equal(err429.status, 429);
-  assert.equal(err429.message.toLowerCase().includes('gemini'), false);
+  // Safe methods always pass
+  assert.equal(verifyCsrfRequest({ method: 'GET', allowedOrigins: allowed }).ok, true);
+
+  // Cross-site blocked
+  assert.equal(
+    verifyCsrfRequest({
+      method: 'POST',
+      origin: 'https://codearena.vercel.app',
+      secFetchSite: 'cross-site',
+      csrfCookie: token,
+      csrfHeader: token,
+      allowedOrigins: allowed,
+    }).ok,
+    false
+  );
+
+  // Missing Origin blocked
+  assert.equal(
+    verifyCsrfRequest({
+      method: 'POST',
+      csrfCookie: token,
+      csrfHeader: token,
+      allowedOrigins: allowed,
+    }).ok,
+    false
+  );
+
+  // Mismatched CSRF token blocked
+  assert.equal(
+    verifyCsrfRequest({
+      method: 'POST',
+      origin: 'https://codearena.vercel.app',
+      csrfCookie: token,
+      csrfHeader: 'b'.repeat(64),
+      allowedOrigins: allowed,
+    }).ok,
+    false
+  );
+
+  // Valid same-origin + matching double-submit token passes
+  assert.equal(
+    verifyCsrfRequest({
+      method: 'POST',
+      origin: 'https://codearena.vercel.app',
+      secFetchSite: 'same-origin',
+      csrfCookie: token,
+      csrfHeader: token,
+      allowedOrigins: allowed,
+    }).ok,
+    true
+  );
+});
+
+test('CodeArenaRandomTests generates deterministic schema-driven random tests with constraints', () => {
+  const cfg = {
+    enabled: true,
+    count: 6,
+    timeLimitMs: 75,
+    seed: 'stress-42',
+    args: [
+      { name: 'nums', type: 'int_array', min: 1, max: 50, minLength: 4, maxLength: 6, unique: true, sorted: true },
+      { name: 'meta', type: 'object', fields: [{ name: 'tag', type: 'string', minLength: 3, maxLength: 5 }, { name: 'ok', type: 'boolean' }] },
+    ],
+  };
+
+  const run1 = randomTests.generateRandomTestCases(cfg);
+  const run2 = randomTests.generateRandomTestCases(cfg);
+  assert.equal(run1.length, 6);
+  assert.deepEqual(run1, run2);
+
+  for (const tc of run1) {
+    assert.equal(tc.suite, 'Random');
+    assert.equal(tc.timeLimitMs, 75);
+    const [nums, meta] = tc.args;
+    assert.ok(Array.isArray(nums) && nums.length >= 4 && nums.length <= 6);
+    assert.equal(new Set(nums).size, nums.length, 'int_array should be unique');
+    for (let i = 1; i < nums.length; i++) {
+      assert.ok(nums[i] >= nums[i - 1], 'int_array should be sorted');
+    }
+    assert.equal(typeof meta.tag, 'string');
+    assert.equal(typeof meta.ok, 'boolean');
+  }
+});
+
+test('@codearena/testkit enforces TypeScript types, AST structure (Basic/Complex/Random), security, arity, and TLE', () => {
+  // 1. Missing Random suite must fail
+  const missingRandom = validateTestGenerator(
+    `
+    describe('Basic', () => { it('b1', () => expectCase({ args: [1, 2], expected: 3 })); });
+    describe('Complex', () => { it('c1', () => expectCase({ args: [-5, 5], expected: 0 })); });
+    `,
+    { fnSignature: 'add(a: number, b: number): number' }
+  );
+  assert.equal(missingRandom.ok, false);
+  assert.ok(missingRandom.diagnostics.some((d) => d.code === 'STRUCT_MISSING_RANDOM'));
+
+  // 2. Invalid gen.* method caught by real TypeScript 5.9 semantic checker
+  const badTs = validateTestGenerator(
+    `
+    describe('Basic', () => { it('b1', () => expectCase({ args: [1], expected: 2 })); });
+    describe('Complex', () => { it('c1', () => expectCase({ args: [0], expected: 0 })); });
+    describe('Random', () => { repeat(3, (i) => it('r' + i, () => expectCase({ args: [gen.nonExistentMethod(1, 5)] }))); });
+    `,
+    { fnSignature: 'double(n: number): number' }
+  );
+  assert.equal(badTs.ok, false);
+  assert.ok(badTs.diagnostics.some((d) => d.source === 'typecheck'));
+
+  // 3. Unsafe global access blocked by security layer
+  const unsafe = validateTestGenerator(
+    `
+    describe('Basic', () => { it('b1', () => { fetch('https://example.com'); expectCase({ args: [1], expected: 1 }); }); });
+    describe('Complex', () => { it('c1', () => expectCase({ args: [0], expected: 0 })); });
+    describe('Random', () => { repeat(2, (i) => it('r' + i, () => expectCase({ args: [gen.int(1, 5)] }))); });
+    `,
+    { fnSignature: 'id(n: number): number' }
+  );
+  assert.equal(unsafe.ok, false);
+  assert.ok(unsafe.diagnostics.some((d) => d.source === 'security' || d.source === 'typecheck'));
+
+  // 4. Arity mismatch caught against fnSignature
+  const wrongArity = validateTestGenerator(
+    `
+    describe('Basic', () => { it('b1', () => expectCase({ args: [1], expected: 2 })); });
+    describe('Complex', () => { it('c1', () => expectCase({ args: [1, 2], expected: 3 })); });
+    describe('Random', () => { repeat(2, (i) => it('r' + i, () => expectCase({ args: [1, 2] }))); });
+    `,
+    { fnSignature: 'add(a: number, b: number): number' }
+  );
+  assert.equal(wrongArity.ok, false);
+  assert.ok(wrongArity.diagnostics.some((d) => d.code === 'TYPE_ARITY_MISMATCH'));
+
+  // 5. Valid suite with omitted expected auto-computes expected + rich typed displays
+  const validRes = validateAndCompileCaseTests({
+    testGeneratorCode: `
+      describe('Basic', () => {
+        it('adds 2 + 3', () => expectCase({ args: [2, 3], expected: 5 }));
+      });
+      describe('Complex', () => {
+        it('adds negatives', () => expectCase({ args: [-10, 10], expected: 0 }));
+      });
+      describe('Random', () => {
+        repeat(5, (i) => {
+          const a: number = gen.int(-20, 20);
+          const b: number = gen.int(-20, 20);
+          it(\`rand #\${i + 1}\`, () => expectCase({ args: [a, b] }));
+        });
+      });
+    `,
+    solutionCode: 'function add(a, b) { return a + b; }',
+    fnSignature: 'add(a: number, b: number): number',
+    suiteTimeLimits: { basic: 40, complex: 120, random: 80 },
+  });
+  assert.equal(validRes.ok, true);
+  assert.equal(validRes.compiledTests.length, 7);
+  assert.equal(validRes.compiledTests[0].timeLimitMs, 40);
+  assert.equal(validRes.compiledTests[1].timeLimitMs, 120);
+  assert.equal(validRes.compiledTests[2].timeLimitMs, 80);
+  assert.ok(validRes.compiledTests[0].inputDisplay.includes('a: number = 2'));
+  assert.equal(validRes.compiledTests[2].computeExpected, false);
+  assert.notEqual(validRes.compiledTests[2].expected, undefined);
+});
+
+test('all 130 seeded cases pass strict @codearena/testkit TypeScript + AST validation and 100% Reference Solution dry-run', () => {
+  assert.equal(ALL_SEED_CASES.length, 130);
+  for (const c of ALL_SEED_CASES) {
+    const genCode = buildSeedTestGeneratorCode(c);
+    const limits = suiteLimitsForDifficulty(c.difficulty);
+    const res = validateAndCompileCaseTests({
+      testGeneratorCode: genCode,
+      solutionCode: c.jsSolution,
+      fnSignature: c.tsSig || c.jsSig,
+      suiteTimeLimits: limits,
+      seed: `verify-${c.id}`,
+    });
+    assert.equal(
+      res.ok,
+      true,
+      `Seed case '${c.id}' failed TestKit validation/dry-run: ${res.error || JSON.stringify(res.validation.diagnostics)}`
+    );
+    assert.ok(res.validation.summary.counts.Basic >= 1, `${c.id} missing Basic tests`);
+    assert.ok(res.validation.summary.counts.Complex >= 1, `${c.id} missing Complex tests`);
+    assert.ok(res.validation.summary.counts.Random >= 1, `${c.id} missing Random tests`);
+    assert.equal(res.dryRun?.allPassed, true, `${c.id} dryRun did not pass 100%`);
+  }
+});
+
+test('HTTP routes serve /docs HTML and /api/v1/cases/validate-tests validates generators', async () => {
+  const app = createApp();
+
+  const docsRes = await app.request('/docs');
+  assert.equal(docsRes.status, 200);
+  const docsHtml = await docsRes.text();
+  assert.ok(docsHtml.includes('Documentation Hub — CodeArena'));
+
+  const csrfToken = 'c'.repeat(64);
+  const valRes = await app.request('/api/v1/cases/validate-tests', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Origin: 'http://localhost:3000',
+      'Sec-Fetch-Site': 'same-origin',
+      Cookie: `ca_csrf=${csrfToken}`,
+      'X-CSRF-Token': csrfToken,
+    },
+    body: JSON.stringify({
+      testGeneratorCode: `
+        describe('Basic', () => { it('b', () => expectCase({ args: [3], expected: 9 })); });
+        describe('Complex', () => { it('c', () => expectCase({ args: [-4], expected: 16 })); });
+        describe('Random', () => { repeat(4, (i) => it('r' + i, () => expectCase({ args: [gen.int(-20, 20)] }))); });
+      `,
+      fnSignature: 'square(n: number): number',
+      solutionCode: 'function square(n) { return n * n; }',
+      suiteTimeLimits: { basic: 40, complex: 100, random: 80 },
+    }),
+  });
+  assert.equal(valRes.status, 200);
+  const valBody = (await valRes.json()) as { ok: boolean; compiledTests: unknown[] };
+  assert.equal(valBody.ok, true);
+  assert.equal(valBody.compiledTests.length, 6);
+});
+
+test('paginatedEnvelope computes hasMore & nextOffset accurately and partyBus carries excludeUserId on delta events', () => {
+  const page1 = paginatedEnvelope([1, 2, 3, 4, 5], 12, 5, 0);
+  assert.deepEqual(page1, { items: [1, 2, 3, 4, 5], total: 12, hasMore: true, nextOffset: 5 });
+
+  const lastPage = paginatedEnvelope([11, 12], 12, 5, 10);
+  assert.deepEqual(lastPage, { items: [11, 12], total: 12, hasMore: false, nextOffset: 12 });
+
+  const received: Array<{ type: string; excludeUserId?: string; data: unknown }> = [];
+  const unsub = partyBus.subscribe('CA-DELTA', (ev) => {
+    received.push({ type: ev.type, excludeUserId: ev.excludeUserId, data: ev.data });
+  });
+  partyBus.publish({
+    type: 'READY_UPDATED',
+    code: 'CA-DELTA',
+    timestamp: new Date().toISOString(),
+    excludeUserId: 'usr_sender',
+    data: { id: 'pm_1', ready: true },
+  });
+  unsub();
+  assert.equal(received.length, 1);
+  assert.equal(received[0].excludeUserId, 'usr_sender');
+  assert.deepEqual(received[0].data, { id: 'pm_1', ready: true });
 });
