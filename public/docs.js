@@ -666,11 +666,11 @@ If partial tests pass:
           <div class="grid grid-cols-1 lg:grid-cols-12 gap-3">
             <label class="lg:col-span-7 flex flex-col gap-1">
               <span class="font-mono text-[11px] text-cyan-stack">test-suite.generator.ts</span>
-              <textarea rows="14" spellcheck="false" wrap="off" oninput="window._docsUpdatePg('pgCode', this.value)" class="w-full rounded p-3 bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline font-mono text-[12px] leading-5 whitespace-pre overflow-x-auto">${esc(docState.pgCode)}</textarea>
+              <textarea id="docs-pg-generator" data-ca-ide="true" data-ca-lang="typescript" data-ca-filename="test-suite.generator.ts" data-ca-min-height="280" rows="14" spellcheck="false" wrap="off" oninput="window._docsUpdatePg('pgCode', this.value)" class="w-full rounded p-3 bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline font-mono text-[12px] leading-5 whitespace-pre overflow-x-auto">${esc(docState.pgCode)}</textarea>
             </label>
             <label class="lg:col-span-5 flex flex-col gap-1">
               <span class="font-mono text-[11px] text-emerald-heap">reference-solution.js</span>
-              <textarea rows="14" spellcheck="false" wrap="off" oninput="window._docsUpdatePg('pgSolutionCode', this.value)" class="w-full rounded p-3 bg-light-surface dark:bg-dark-surface border border-emerald-heap/40 font-mono text-[12px] leading-5 text-emerald-heap whitespace-pre overflow-x-auto">${esc(docState.pgSolutionCode)}</textarea>
+              <textarea id="docs-pg-solution" data-ca-ide="true" data-ca-lang="javascript" data-ca-filename="reference-solution.js" data-ca-min-height="280" rows="14" spellcheck="false" wrap="off" oninput="window._docsUpdatePg('pgSolutionCode', this.value)" class="w-full rounded p-3 bg-light-surface dark:bg-dark-surface border border-emerald-heap/40 font-mono text-[12px] leading-5 text-emerald-heap whitespace-pre overflow-x-auto">${esc(docState.pgSolutionCode)}</textarea>
             </label>
           </div>
 
@@ -739,6 +739,7 @@ If partial tests pass:
         </div>
       </div>
     `;
+    if (window.CodeArenaIDE) window.CodeArenaIDE.mountAll();
   }
 
   window._docsUpdatePg = function (field, value) {
@@ -936,6 +937,7 @@ If partial tests pass:
     if (activeRole.id === 'creator') {
       renderPlayground();
     }
+    if (window.CodeArenaIDE) window.CodeArenaIDE.mountAll();
   }
 
   document.addEventListener('DOMContentLoaded', () => {

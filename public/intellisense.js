@@ -455,6 +455,9 @@
 
   // --------------------------------------------------------------------------
   // PUBLIC API: computeRealCompletions(ta, ctx)
+  // Combines CodeArenaLangEngines (full expression-type AST/stdlib engine for
+  // [].includes, ''.strip, (1).toString, std::vector<int>{}.size(), chains)
+  // with Live TraceStep[] & Heap Runtime Object Introspection.
   // --------------------------------------------------------------------------
   function computeRealCompletions(ta, ctx = {}) {
     const language = (ctx.language || 'javascript').toLowerCase();
@@ -466,7 +469,45 @@
     const before = ta.value.slice(0, pos);
     const analysis = analyzeSourceCode(ta.value, language);
 
-    // Case A: Member access (`obj.prop`, `a.b.c.`, or C++ `ptr->prop`)
+    // Delegate first to CodeArenaLangEngines for full expression-type & stdlib resolution
+    if (global.CodeArenaLangEngines && typeof global.CodeArenaLangEngines.getCompletions === 'function') {
+      const engineRes = global.CodeArenaLangEngines.getCompletions(ta.value, pos, language, {
+        runtimeShapes,
+      });
+      if (engineRes && Array.isArray(engineRes.items)) {
+        const pool = [...engineRes.items];
+        const seen = new Set(pool.map((it) => it.label));
+
+        // Enrich member access with live TraceStep[] heap graph walk (e.g. `curr.next.`)
+        if (engineRes.mode === 'member' && engineRes.receiverExpr && traceSteps.length > 0) {
+          const chainParts = engineRes.receiverExpr.split(/\.|->/).filter(Boolean);
+          const liveInfo = resolveLiveRuntimeObject(chainParts, traceSteps, stepIdx, runtimeShapes, analysis.aliasMap);
+          if (liveInfo) {
+            const pfx = (engineRes.prefix || '').toLowerCase();
+            liveInfo.ownKeys.forEach((k) => {
+              if (seen.has(k.name)) return;
+              if (pfx && !k.name.toLowerCase().includes(pfx)) return;
+              seen.add(k.name);
+              pool.unshift({
+                label: k.name,
+                kind: k.isMethod ? 'method' : 'property',
+                detail: `(runtime ${liveInfo.type}) .${k.name}`,
+                doc: `Observed on live heap node during execution trace.`,
+                insert: k.name,
+              });
+            });
+          }
+        }
+        return {
+          mode: engineRes.mode,
+          prefix: engineRes.prefix || '',
+          isNumericDotFix: Boolean(engineRes.isNumericDotFix),
+          items: pool,
+        };
+      }
+    }
+
+    // Legacy fallback if lang-engines.js is not loaded
     const memberRegex = language === 'cpp'
       ? /([A-Za-z_$][A-Za-z0-9_$.>-]*(?:\.|->))([A-Za-z0-9_$]*)$/
       : /([A-Za-z_$][A-Za-z0-9_$.]*\.)([A-Za-z0-9_$]*)$/;

@@ -1382,6 +1382,8 @@
     }
 
     function handleLessonIdeUndo() {
+      const activeTa = getActiveLessonEditorTextarea();
+      if (activeTa && window.CodeArenaIDE && window.CodeArenaIDE.triggerAction(activeTa.id, 'undo')) return;
       const mod = getActiveModule();
       if (!mod) return;
       const hist = ensureLessonIdeHistory(mod);
@@ -1397,6 +1399,8 @@
     }
 
     function handleLessonIdeRedo() {
+      const activeTa = getActiveLessonEditorTextarea();
+      if (activeTa && window.CodeArenaIDE && window.CodeArenaIDE.triggerAction(activeTa.id, 'redo')) return;
       const mod = getActiveModule();
       if (!mod) return;
       const hist = ensureLessonIdeHistory(mod);
@@ -1411,6 +1415,7 @@
     }
 
     function triggerLessonIdeAutocomplete(ta) {
+      if (ta && window.CodeArenaIDE && window.CodeArenaIDE.triggerAction(ta.id, 'suggest')) return;
       const pos = ta.selectionStart || 0;
       const { items } = computeCompletionsAtCursor(ta);
       state.lessonIdeAcItems = items;
@@ -1470,6 +1475,7 @@
         }).join('');
         gutter.scrollTop = ta.scrollTop;
       }
+      if (ta.dataset.caIdeMounted === 'true') return;
 
       const pos = ta.selectionStart || 0;
       const before = ta.value.slice(0, pos);
@@ -3843,6 +3849,8 @@
     }
 
     function handleIdeUndo() {
+      const activeTa = getActiveEditorTextarea();
+      if (activeTa && window.CodeArenaIDE && window.CodeArenaIDE.triggerAction(activeTa.id, 'undo')) return;
       const c = getActiveCase();
       const hist = ensureIdeHistory(c);
       if (hist.undo.length <= 1) {
@@ -3857,6 +3865,8 @@
     }
 
     function handleIdeRedo() {
+      const activeTa = getActiveEditorTextarea();
+      if (activeTa && window.CodeArenaIDE && window.CodeArenaIDE.triggerAction(activeTa.id, 'redo')) return;
       const c = getActiveCase();
       const hist = ensureIdeHistory(c);
       if (hist.redo.length === 0) {
@@ -3870,6 +3880,7 @@
     }
 
     function triggerIdeAutocomplete(ta) {
+      if (ta && window.CodeArenaIDE && window.CodeArenaIDE.triggerAction(ta.id, 'suggest')) return;
       const pos = ta.selectionStart || 0;
       const { prefix, items } = computeCompletionsAtCursor(ta);
       state.ideAcFilter = prefix;
@@ -3929,6 +3940,7 @@
         }).join('');
         gutter.scrollTop = ta.scrollTop;
       }
+      if (ta.dataset.caIdeMounted === 'true') return;
 
       const pos = ta.selectionStart || 0;
       const before = ta.value.slice(0, pos);
@@ -5908,6 +5920,13 @@
                         </div>
                         <textarea
                           id="arena-code-textarea"
+                          data-ca-ide="true"
+                          data-ca-lang="${isPartyMode ? (db.party.language || 'javascript') : getCaseActiveLanguage(c)}"
+                          data-ca-min-height="220"
+                          data-ca-trace-line="${snap.line || 0}"
+                          data-ca-hide-gutter="ide-line-gutter"
+                          data-ca-cursor-el="ide-cursor-pos"
+                          data-ca-font-size="${db.session.user.editorFontSize}"
                           aria-label="Solution Code Editor"
                           spellcheck="false"
                           wrap="off"
@@ -5922,8 +5941,8 @@
                       </div>
 
                       <div class="flex flex-wrap items-center justify-between gap-gutter-xs text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0">
-                        <span class="hidden md:inline">Tab: 2 spaces · Ctrl+Z/Y: Undo/Redo · Ctrl+Space or '.' : IntelliSense</span>
-                        <span class="md:hidden">Type '.' or tap Suggest for completions</span>
+                        <span class="hidden md:inline">Tab: 2 spaces · Ctrl+\`: Run · Ctrl+Shift+\`: Submit</span>
+                        <span class="md:hidden">Tab: 2 spaces · Ctrl+\`: Run · Ctrl+Shift+\`: Submit</span>
                         <span class="text-cyan-stack">UTF-8 · JS</span>
                       </div>
                     </div>
@@ -6237,20 +6256,20 @@
 
             <section class="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-lg flex flex-col gap-gutter-sm">
               <h2 class="font-headline text-headline-md">Your Accepted Submission</h2>
-              <pre class="p-gutter-md rounded bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline font-mono text-mono-sm text-emerald-heap overflow-x-auto">${escapeHtml(res ? res.submittedCode : c.draftCode)}</pre>
+              <pre id="case-results-accepted-code" data-ca-ide-viewer="true" data-ca-lang="${getCaseActiveLanguage(c)}" data-ca-filename="accepted.${getCaseActiveLanguage(c) === 'typescript' ? 'ts' : getCaseActiveLanguage(c) === 'python' ? 'py' : getCaseActiveLanguage(c) === 'cpp' ? 'cpp' : 'js'}" class="p-gutter-md rounded bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline font-mono text-mono-sm text-emerald-heap overflow-x-auto">${escapeHtml(res ? res.submittedCode : c.draftCode)}</pre>
             </section>
 
             <section class="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-lg flex flex-col gap-gutter-md">
               <h2 class="font-headline text-headline-md">Unlocked Community &amp; Reference Solutions</h2>
               <div class="grid grid-cols-1 md:grid-cols-2 gap-gutter-md">
-                ${communitySolutions.map(s => `
+                ${communitySolutions.map((s, sIdx) => `
                   <article class="rounded bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline p-gutter-md flex flex-col gap-gutter-sm">
                     <div class="flex items-center justify-between font-mono text-xs">
                       <span class="text-cyan-stack font-semibold">${escapeHtml(s.author)} · ${escapeHtml(s.rank)}</span>
                       <span class="text-emerald-heap">${s.runtime} · ${s.steps} steps</span>
                     </div>
                     <p class="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">${escapeHtml(s.approach)}</p>
-                    <pre class="p-3 rounded bg-light-surface dark:bg-dark-surface font-mono text-[11px] overflow-x-auto">${escapeHtml(s.code)}</pre>
+                    <pre id="case-results-sol-${sIdx}" data-ca-ide-viewer="true" data-ca-lang="${getCaseActiveLanguage(c)}" data-ca-filename="${escapeHtml(s.author.replace(/[^a-zA-Z0-9_-]/g, '_'))}.${getCaseActiveLanguage(c) === 'typescript' ? 'ts' : getCaseActiveLanguage(c) === 'python' ? 'py' : getCaseActiveLanguage(c) === 'cpp' ? 'cpp' : 'js'}" class="p-3 rounded bg-light-surface dark:bg-dark-surface font-mono text-[11px] overflow-x-auto">${escapeHtml(s.code)}</pre>
                     <div class="flex justify-end">
                       <button type="button" onclick="openCaseInArena('${c.id}', { mode: 'solo' }, { author: '${escapeHtml(s.author)}' });" class="px-gutter-sm py-1 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-cyan-stack text-cyan-stack font-mono text-xs">Visualize Solution</button>
                     </div>
@@ -6680,25 +6699,23 @@
             <section aria-label="Shared Code Snapshot" class="lg:col-span-5 border-b lg:border-b-0 lg:border-r border-light-outline dark:border-dark-outline bg-light-surface-container-low dark:bg-dark-surface-container-low p-gutter-md md:p-gutter-lg flex flex-col justify-between gap-gutter-md min-w-0">
               <div class="font-mono text-mono-md flex flex-col gap-gutter-xs min-w-0">
                 <div class="flex flex-wrap items-center justify-between gap-2 pb-gutter-sm border-b border-light-outline-variant dark:border-dark-outline-variant text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                  <span class="truncate">${tr.fileName} (Locked Snapshot #${tr.id})</span>
-                  <span class="shrink-0">Active Step: ${stepIdx + 1} / ${totalSteps}</span>
+                  <span class="truncate">${escapeHtml(tr.fileName)} (Locked Snapshot #${escapeHtml(tr.id)})</span>
+                  <span class="shrink-0">Active Step: ${stepIdx + 1} / ${totalSteps} · Ln ${snap.line || 1}</span>
                 </div>
-                <div class="ca-code-scroll flex flex-col gap-gutter-xs">
-                ${lines.map((ln, idx) => {
-                  const lineNum = idx + 1;
-                  const isHighlight = lineNum === snap.line;
-                  const topLocals = snap.callStack[0] ? Object.entries(snap.callStack[0].locals).map(([k, v]) => `${k}:${v}`).join(' ') : '';
-                  if (isHighlight) {
-                    return `
-                      <div class="flex items-center justify-between gap-gutter-sm px-gutter-sm py-gutter-xs rounded-sm bg-light-primary-container dark:bg-dark-primary-container border-l-2 border-indigo-signal text-light-on-primary-container dark:text-dark-on-primary-container">
-                        <div class="flex items-center gap-gutter-md"><span class="w-5 text-right tabular-nums">${lineNum}</span><span class="whitespace-pre">${escapeHtml(ln) || ' '}</span></div>
-                        <span class="text-mono-sm text-cyan-stack shrink-0">${topLocals}</span>
-                      </div>
-                    `;
-                  }
-                  return `<div class="flex items-center gap-gutter-md px-gutter-sm py-gutter-xs text-light-on-surface-variant dark:text-dark-on-surface-variant"><span class="w-5 text-right tabular-nums">${lineNum}</span><span class="whitespace-pre">${escapeHtml(ln) || ' '}</span></div>`;
-                }).join('')}
-                </div>
+                <pre
+                  id="shared-trace-code-viewer"
+                  data-ca-ide-viewer="true"
+                  data-ca-lang="${escapeHtml(tr.language || 'javascript')}"
+                  data-ca-filename="${escapeHtml(tr.fileName || 'trace.js')}"
+                  data-ca-trace-line="${snap.line || 0}"
+                  data-ca-min-height="320"
+                  class="ca-code-scroll p-3 rounded bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline font-mono text-mono-sm overflow-x-auto"
+                >${escapeHtml(tr.code)}</pre>
+                ${snap.callStack && snap.callStack[0] && Object.keys(snap.callStack[0].locals || {}).length ? `
+                  <div class="px-gutter-sm py-1.5 rounded bg-light-primary-container/40 dark:bg-dark-primary-container/40 border border-indigo-signal/40 text-mono-sm text-cyan-stack truncate">
+                    Ln ${snap.line || 1} locals: ${escapeHtml(Object.entries(snap.callStack[0].locals).map(([k, v]) => `${k}=${v}`).join(' · '))}
+                  </div>
+                ` : ''}
               </div>
 
               <div class="rounded bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-md flex flex-col gap-gutter-xs">
@@ -7323,9 +7340,9 @@
                 return `
                   <div class="p-gutter-md bg-light-surface dark:bg-dark-surface">
                     ${state.studioCaseCodeTab === 'starter' ? `
-                      <textarea rows="8" spellcheck="false" wrap="off" oninput="if(!state.studioCaseDraft.starterCodeByLang) state.studioCaseDraft.starterCodeByLang={}; state.studioCaseDraft.starterCodeByLang['${curL}']=this.value; if('${curL}'===getCaseAvailableLanguages(state.studioCaseDraft)[0]) state.studioCaseDraft.starterCode=this.value; state.studioCaseVerified=false;" class="w-full rounded p-gutter-md bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline font-mono text-mono-sm leading-relaxed text-light-on-surface dark:text-dark-on-surface whitespace-pre overflow-x-auto">${escapeHtml(curStarter)}</textarea>
+                      <textarea id="studio-case-code-editor" data-ca-ide="true" data-ca-lang="${curL}" data-ca-min-height="240" rows="8" spellcheck="false" wrap="off" oninput="if(!state.studioCaseDraft.starterCodeByLang) state.studioCaseDraft.starterCodeByLang={}; state.studioCaseDraft.starterCodeByLang['${curL}']=this.value; if('${curL}'===getCaseAvailableLanguages(state.studioCaseDraft)[0]) state.studioCaseDraft.starterCode=this.value; state.studioCaseVerified=false;" class="w-full rounded p-gutter-md bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline font-mono text-mono-sm leading-relaxed text-light-on-surface dark:text-dark-on-surface whitespace-pre overflow-x-auto">${escapeHtml(curStarter)}</textarea>
                     ` : `
-                      <textarea rows="8" spellcheck="false" wrap="off" oninput="if(!state.studioCaseDraft.solutionCodeByLang) state.studioCaseDraft.solutionCodeByLang={}; state.studioCaseDraft.solutionCodeByLang['${curL}']=this.value; if('${curL}'===getCaseAvailableLanguages(state.studioCaseDraft)[0]) state.studioCaseDraft.solutionCode=this.value; state.studioCaseVerified=false;" class="w-full rounded p-gutter-md bg-light-surface-container-low dark:bg-dark-surface-container-low border border-emerald-heap/40 font-mono text-mono-sm leading-relaxed text-emerald-heap whitespace-pre overflow-x-auto">${escapeHtml(curSolution)}</textarea>
+                      <textarea id="studio-case-code-editor" data-ca-ide="true" data-ca-lang="${curL}" data-ca-min-height="240" rows="8" spellcheck="false" wrap="off" oninput="if(!state.studioCaseDraft.solutionCodeByLang) state.studioCaseDraft.solutionCodeByLang={}; state.studioCaseDraft.solutionCodeByLang['${curL}']=this.value; if('${curL}'===getCaseAvailableLanguages(state.studioCaseDraft)[0]) state.studioCaseDraft.solutionCode=this.value; state.studioCaseVerified=false;" class="w-full rounded p-gutter-md bg-light-surface-container-low dark:bg-dark-surface-container-low border border-emerald-heap/40 font-mono text-mono-sm leading-relaxed text-emerald-heap whitespace-pre overflow-x-auto">${escapeHtml(curSolution)}</textarea>
                     `}
                   </div>
                 `;
@@ -7457,11 +7474,15 @@
                     </div>
                   </div>
                   <div class="flex bg-light-surface dark:bg-dark-surface">
-                    <div aria-hidden="true" class="select-none py-3 px-2.5 text-right font-mono text-[12px] leading-6 text-light-on-surface-variant/50 dark:text-dark-on-surface-variant/50 bg-light-surface-container-low dark:bg-dark-surface-container-low border-r border-light-outline-variant dark:border-dark-outline-variant min-w-[42px]">
+                    <div id="studio-test-generator-gutter" aria-hidden="true" class="select-none py-3 px-2.5 text-right font-mono text-[12px] leading-6 text-light-on-surface-variant/50 dark:text-dark-on-surface-variant/50 bg-light-surface-container-low dark:bg-dark-surface-container-low border-r border-light-outline-variant dark:border-dark-outline-variant min-w-[42px]">
                       ${Array.from({ length: Math.max(16, genLinesCount) }, (_, i) => `<div>${i + 1}</div>`).join('')}
                     </div>
                     <textarea
                       id="studio-test-generator-editor"
+                      data-ca-ide="true"
+                      data-ca-lang="typescript"
+                      data-ca-min-height="320"
+                      data-ca-hide-gutter="studio-test-generator-gutter"
                       rows="${Math.max(16, Math.min(32, genLinesCount + 2))}"
                       spellcheck="false"
                       wrap="off"
@@ -7924,9 +7945,9 @@
                           <input type="text" value="${escapeHtml(curSig)}" oninput="const m=state.studioLessonDraft.modules[${modIdx}]; if(!m.fnSignatureByLang) m.fnSignatureByLang={}; m.fnSignatureByLang['${curL}']=this.value; if('${curL}'===getLessonAvailableLanguages(state.studioLessonDraft)[0]) m.fnSignature=this.value;" class="rounded px-gutter-sm py-1 bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline font-mono text-mono-sm text-cyan-stack" />
                         </label>
                         ${state.studioLessonCodeTab === 'starter' ? `
-                          <textarea rows="6" spellcheck="false" wrap="off" oninput="const m=state.studioLessonDraft.modules[${modIdx}]; if(!m.starterCodeByLang) m.starterCodeByLang={}; m.starterCodeByLang['${curL}']=this.value; if('${curL}'===getLessonAvailableLanguages(state.studioLessonDraft)[0]) m.starterCode=this.value;" class="w-full rounded p-gutter-sm bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline font-mono text-mono-sm leading-relaxed whitespace-pre overflow-x-auto">${escapeHtml(curStart)}</textarea>
+                          <textarea id="studio-lesson-code-editor" data-ca-ide="true" data-ca-lang="${curL}" data-ca-min-height="220" rows="6" spellcheck="false" wrap="off" oninput="const m=state.studioLessonDraft.modules[${modIdx}]; if(!m.starterCodeByLang) m.starterCodeByLang={}; m.starterCodeByLang['${curL}']=this.value; if('${curL}'===getLessonAvailableLanguages(state.studioLessonDraft)[0]) m.starterCode=this.value;" class="w-full rounded p-gutter-sm bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline font-mono text-mono-sm leading-relaxed whitespace-pre overflow-x-auto">${escapeHtml(curStart)}</textarea>
                         ` : `
-                          <textarea rows="6" spellcheck="false" wrap="off" oninput="const m=state.studioLessonDraft.modules[${modIdx}]; if(!m.solutionCodeByLang) m.solutionCodeByLang={}; m.solutionCodeByLang['${curL}']=this.value; if('${curL}'===getLessonAvailableLanguages(state.studioLessonDraft)[0]) m.solutionCode=this.value;" class="w-full rounded p-gutter-sm bg-light-surface dark:bg-dark-surface border border-emerald-heap/40 font-mono text-mono-sm leading-relaxed text-emerald-heap whitespace-pre overflow-x-auto">${escapeHtml(curSol)}</textarea>
+                          <textarea id="studio-lesson-code-editor" data-ca-ide="true" data-ca-lang="${curL}" data-ca-min-height="220" rows="6" spellcheck="false" wrap="off" oninput="const m=state.studioLessonDraft.modules[${modIdx}]; if(!m.solutionCodeByLang) m.solutionCodeByLang={}; m.solutionCodeByLang['${curL}']=this.value; if('${curL}'===getLessonAvailableLanguages(state.studioLessonDraft)[0]) m.solutionCode=this.value;" class="w-full rounded p-gutter-sm bg-light-surface dark:bg-dark-surface border border-emerald-heap/40 font-mono text-mono-sm leading-relaxed text-emerald-heap whitespace-pre overflow-x-auto">${escapeHtml(curSol)}</textarea>
                         `}
                       `;
                     })()}
@@ -9209,6 +9230,24 @@
                   `).join('')}
                 </div>
               </section>
+
+              ${(() => {
+                const firstMod = mods[0];
+                if (!firstMod) return '';
+                const previewLang = firstMod.activeLanguage || getLessonAvailableLanguages(firstMod)[0] || 'javascript';
+                const previewCode = (firstMod.starterCodeByLang && firstMod.starterCodeByLang[previewLang]) || firstMod.starterCode || '';
+                if (!previewCode) return '';
+                const ext = previewLang === 'typescript' ? 'ts' : previewLang === 'python' ? 'py' : previewLang === 'cpp' ? 'cpp' : 'js';
+                return `
+                  <section class="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-lg flex flex-col gap-gutter-sm">
+                    <div class="flex items-center justify-between font-mono text-[11px]">
+                      <span class="text-cyan-stack uppercase">Module 01 Starter Code Preview (${escapeHtml(getLangMeta(previewLang).label)})</span>
+                      <span class="text-light-on-surface-variant dark:text-dark-on-surface-variant">Hover · Outline · Peek Def</span>
+                    </div>
+                    <pre id="lesson-overview-starter-preview" data-ca-ide-viewer="true" data-ca-lang="${previewLang}" data-ca-filename="module-01.${ext}" data-ca-min-height="170" class="p-3 rounded bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline font-mono text-mono-sm overflow-x-auto">${escapeHtml(previewCode)}</pre>
+                  </section>
+                `;
+              })()}
             </div>
 
             <aside class="lg:col-span-4 rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-indigo-signal p-gutter-lg flex flex-col gap-gutter-md">
@@ -9350,6 +9389,22 @@
                           <span class="text-light-on-surface-variant dark:text-dark-on-surface-variant">≤ ${lim.random}ms</span>
                         </div>
                       </div>
+                    </div>
+                  `;
+                })()}
+
+                ${(() => {
+                  const previewLang = getCaseActiveLanguage(c);
+                  const previewCode = (c.starterCodeByLang && c.starterCodeByLang[previewLang]) || c.starterCode || '';
+                  if (!previewCode) return '';
+                  const ext = previewLang === 'typescript' ? 'ts' : previewLang === 'python' ? 'py' : previewLang === 'cpp' ? 'cpp' : 'js';
+                  return `
+                    <div class="pt-gutter-md border-t border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2">
+                      <div class="flex items-center justify-between font-mono text-[11px]">
+                        <span class="text-cyan-stack uppercase">Starter Code Preview (${escapeHtml(getLangMeta(previewLang).label)})</span>
+                        <span class="text-light-on-surface-variant dark:text-dark-on-surface-variant">Hover · Outline · Peek Def</span>
+                      </div>
+                      <pre id="case-overview-starter-preview" data-ca-ide-viewer="true" data-ca-lang="${previewLang}" data-ca-filename="starter.${ext}" data-ca-min-height="180" class="p-3 rounded bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline font-mono text-mono-sm overflow-x-auto">${escapeHtml(previewCode)}</pre>
                     </div>
                   `;
                 })()}
@@ -9636,6 +9691,13 @@
                       </div>
                       <textarea
                         id="lesson-code-textarea"
+                        data-ca-ide="true"
+                        data-ca-lang="${mod.activeLanguage || getLessonAvailableLanguages(mod)[0] || 'javascript'}"
+                        data-ca-min-height="220"
+                        data-ca-trace-line="${snap.line || 0}"
+                        data-ca-hide-gutter="lesson-ide-line-gutter"
+                        data-ca-cursor-el="lesson-ide-cursor-pos"
+                        data-ca-font-size="${db.session.user.editorFontSize}"
                         aria-label="Lesson code editor"
                         spellcheck="false"
                         wrap="off"
@@ -9650,8 +9712,8 @@
                     </div>
 
                     <div class="flex flex-wrap items-center justify-between gap-gutter-xs text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                      <span class="hidden md:inline">Tab: 2 spaces · Ctrl+Z/Y: Undo/Redo · Ctrl+Space or '.' : IntelliSense</span>
-                      <span class="md:hidden">Type '.' or tap Suggest for completions</span>
+                      <span class="hidden md:inline">Tab: 2 spaces · Ctrl+\`: Run · Ctrl+Shift+\`: Submit</span>
+                      <span class="md:hidden">Tab: 2 spaces · Ctrl+\`: Run · Ctrl+Shift+\`: Submit</span>
                       <span class="text-cyan-stack">UTF-8 · JS</span>
                     </div>
                   </div>
@@ -9942,14 +10004,17 @@
                     <button type="button" onclick="state.createCodeTab='starter'; renderApp();" class="px-gutter-md py-gutter-xs rounded ${state.createCodeTab==='starter' ? 'bg-light-surface-container-high dark:bg-dark-surface-container-high' : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'} font-label text-label-sm">Buggy Starter Code</button>
                     <button type="button" onclick="state.createCodeTab='solution'; renderApp();" class="px-gutter-md py-gutter-xs rounded ${state.createCodeTab==='solution' ? 'bg-light-surface-container-high dark:bg-dark-surface-container-high' : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'} font-label text-label-sm">Reference Solution</button>
                   </div>
-                  <select aria-label="Language" class="rounded px-gutter-sm py-gutter-xs bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-mono-sm">
-                    <option>JavaScript</option><option>Python WASM</option>
+                  <select aria-label="Language" onchange="state.draftNewCase.language=this.value; renderApp();" class="rounded px-gutter-sm py-gutter-xs bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-mono-sm">
+                    <option value="javascript" ${(d.language || 'javascript') === 'javascript' ? 'selected' : ''}>JavaScript</option>
+                    <option value="typescript" ${d.language === 'typescript' ? 'selected' : ''}>TypeScript</option>
+                    <option value="python" ${d.language === 'python' ? 'selected' : ''}>Python</option>
+                    <option value="cpp" ${d.language === 'cpp' ? 'selected' : ''}>C++</option>
                   </select>
                 </div>
                 ${state.createCodeTab === 'starter' ? `
-                  <textarea rows="9" oninput="state.draftNewCase.starterCode=this.value" class="w-full p-gutter-md bg-light-surface dark:bg-dark-surface border-0 font-mono text-mono-md text-light-on-surface dark:text-dark-on-surface focus:ring-0">${d.starterCode}</textarea>
+                  <textarea id="legacy-create-case-editor" data-ca-ide="true" data-ca-lang="${d.language || 'javascript'}" data-ca-min-height="220" rows="9" oninput="state.draftNewCase.starterCode=this.value" class="w-full p-gutter-md bg-light-surface dark:bg-dark-surface border-0 font-mono text-mono-md text-light-on-surface dark:text-dark-on-surface focus:ring-0">${escapeHtml(d.starterCode)}</textarea>
                 ` : `
-                  <textarea rows="9" oninput="state.draftNewCase.solutionCode=this.value" class="w-full p-gutter-md bg-light-surface dark:bg-dark-surface border-0 font-mono text-mono-md text-light-on-surface dark:text-dark-on-surface focus:ring-0">${d.solutionCode}</textarea>
+                  <textarea id="legacy-create-case-editor" data-ca-ide="true" data-ca-lang="${d.language || 'javascript'}" data-ca-min-height="220" rows="9" oninput="state.draftNewCase.solutionCode=this.value" class="w-full p-gutter-md bg-light-surface dark:bg-dark-surface border-0 font-mono text-mono-md text-light-on-surface dark:text-dark-on-surface focus:ring-0">${escapeHtml(d.solutionCode)}</textarea>
                 `}
               </div>
 
@@ -10763,6 +10828,12 @@
                 </div>
                 <textarea
                   id="arena-modal-code-textarea"
+                  data-ca-ide="true"
+                  data-ca-lang="${getCaseActiveLanguage(c)}"
+                  data-ca-min-height="420"
+                  data-ca-hide-gutter="ide-modal-line-gutter"
+                  data-ca-cursor-el="ide-modal-cursor-pos"
+                  data-ca-font-size="${Math.max(14, db.session.user.editorFontSize)}"
                   aria-label="Expanded Solution Code Editor"
                   spellcheck="false"
                   wrap="off"
@@ -10777,7 +10848,7 @@
               </div>
 
               <div class="px-gutter-lg py-1.5 border-t border-light-outline dark:border-dark-outline bg-light-surface-container-low dark:bg-dark-surface-container-low flex flex-wrap items-center justify-between gap-gutter-xs font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0">
-                <span class="min-w-0 truncate">${c.fnSignature || 'solution.js'}<span class="hidden md:inline"> · Type '.' or press Ctrl+Space for member &amp; symbol completions</span></span>
+                <span class="min-w-0 truncate">${c.fnSignature || 'solution.js'}<span class="hidden md:inline"> · Tab: 2 spaces · Ctrl+\`: Run · Ctrl+Shift+\`: Submit</span></span>
                 <div class="flex items-center gap-gutter-md">
                   <span id="ide-modal-cursor-pos" class="text-cyan-stack tabular-nums">Ln ${state.ideCursor.line}, Col ${state.ideCursor.col}</span>
                   <span>Spaces: 2 · UTF-8</span>
@@ -10787,8 +10858,9 @@
           </div>
         `;
         setTimeout(() => {
+          if (window.CodeArenaIDE) window.CodeArenaIDE.mountAll();
           const ta = document.getElementById('arena-modal-code-textarea');
-          if (ta && document.activeElement !== ta) ta.focus();
+          if (ta && ta.dataset.caIdeMounted !== 'true' && document.activeElement !== ta) ta.focus();
         }, 0);
         return;
       }
@@ -10844,6 +10916,12 @@
                 </div>
                 <textarea
                   id="lesson-modal-code-textarea"
+                  data-ca-ide="true"
+                  data-ca-lang="${mod.activeLanguage || getLessonAvailableLanguages(mod)[0] || 'javascript'}"
+                  data-ca-min-height="420"
+                  data-ca-hide-gutter="lesson-ide-modal-line-gutter"
+                  data-ca-cursor-el="lesson-ide-modal-cursor-pos"
+                  data-ca-font-size="${Math.max(14, db.session.user.editorFontSize)}"
                   aria-label="Expanded Lesson Code Editor"
                   spellcheck="false"
                   wrap="off"
@@ -10858,7 +10936,7 @@
               </div>
 
               <div class="px-gutter-lg py-1.5 border-t border-light-outline dark:border-dark-outline bg-light-surface-container-low dark:bg-dark-surface-container-low flex flex-wrap items-center justify-between gap-gutter-xs font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0">
-                <span class="min-w-0 truncate">${mod.fnSignature || 'lesson_demo.js'}<span class="hidden md:inline"> · Type '.' or press Ctrl+Space for member &amp; symbol completions</span></span>
+                <span class="min-w-0 truncate">${mod.fnSignature || 'lesson_demo.js'}<span class="hidden md:inline"> · Tab: 2 spaces · Ctrl+\`: Run · Ctrl+Shift+\`: Submit</span></span>
                 <div class="flex items-center gap-gutter-md">
                   <span id="lesson-ide-modal-cursor-pos" class="text-cyan-stack tabular-nums">Ln ${state.lessonIdeCursor.line}, Col ${state.lessonIdeCursor.col}</span>
                   <span>Spaces: 2 · UTF-8</span>
@@ -10868,8 +10946,9 @@
           </div>
         `;
         setTimeout(() => {
+          if (window.CodeArenaIDE) window.CodeArenaIDE.mountAll();
           const ta = document.getElementById('lesson-modal-code-textarea');
-          if (ta && document.activeElement !== ta) ta.focus();
+          if (ta && ta.dataset.caIdeMounted !== 'true' && document.activeElement !== ta) ta.focus();
         }, 0);
         return;
       }
@@ -11060,6 +11139,7 @@
       renderedPageKey = state.page;
       if (snap) restoreRenderState(root, snap);
       renderCodeCompletionOverlay();
+      if (window.CodeArenaIDE) window.CodeArenaIDE.mountAll();
     }
 
     window.onload = function () {

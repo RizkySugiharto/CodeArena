@@ -1308,6 +1308,516 @@ function executeAndTraceJsOrTs(codeStr, language, inputBuilderFn, postCheckFn) {
 // ----------------------------------------------------------------------------
 // 5. REAL PYTHON INTERPRETER + SYS.SETTRACE (PYODIDE LAZY + OFFLINE FALLBACK)
 // ----------------------------------------------------------------------------
+// ----------------------------------------------------------------------------
+// 5. REAL PYTHON COMPILER & SYS.SETTRACE STEPPER (PYODIDE CPYTHON 3.12 WASM)
+//    Strict Pyodide execution (no silent JS transpiler fallback)
+// ----------------------------------------------------------------------------
+const PYODIDE_INDEX_URL = 'https://cdn.jsdelivr.net/pyodide/v0.26.4/full/';
+const PYODIDE_SCRIPT_URL = `${PYODIDE_INDEX_URL}pyodide.js`;
+let pyodideInstance = null;
+
+const CA_PYODIDE_BOOTSTRAP = `
+import sys, io, json, time, traceback, types, inspect, builtins as _py_builtins
+
+_CA_BLOCKED_MODULES = {
+    'js', 'pyodide', 'pyodide_js', 'micropip',
+    'os', 'posix', 'nt', 'subprocess', 'socket', 'ssl', 'http', 'urllib',
+    'ftplib', 'smtplib', 'ctypes', 'shutil', 'pathlib', 'importlib',
+    'multiprocessing', 'threading', 'concurrent', 'signal', 'pty', 'fcntl',
+    'resource', 'webbrowser', 'venv', 'ensurepip', 'pip', 'distutils',
+    'sqlite3', 'dbm', 'tempfile', 'glob', 'builtins', 'sys', 'gc', 'inspect',
+    'code', 'codeop', 'compileall', 'runpy', 'pickle', 'shelve', 'marshal',
+}
+_CA_ALLOWED_STDLIB = set(getattr(sys, 'stdlib_module_names', set())) - _CA_BLOCKED_MODULES
+_CA_REAL_IMPORT = _py_builtins.__import__
+
+def _ca_safe_import(name, globals=None, locals=None, fromlist=(), level=0):
+    if level != 0:
+        raise ImportError("Relative imports are not allowed in the CodeArena Python sandbox.")
+    root = str(name).split('.')[0]
+    if root not in _CA_ALLOWED_STDLIB:
+        raise ImportError(f"Module '{root}' is not allowed in the CodeArena Python sandbox (only safe built-in Python standard libraries are permitted).")
+    return _CA_REAL_IMPORT(name, globals, locals, fromlist, level)
+
+def _ca_make_sandbox_builtins():
+    b = dict(_py_builtins.__dict__)
+    for blocked_fn in ('open', 'eval', 'exec', 'compile', 'input', 'breakpoint'):
+        b.pop(blocked_fn, None)
+    b['__import__'] = _ca_safe_import
+    return b
+
+class ListNode:
+    def __init__(self, val=0, next=None, prev=None):
+        self.val = val
+        self.next = next
+        self.prev = prev
+    def __repr__(self):
+        return f"ListNode({self.val})"
+
+class TreeNode:
+    def __init__(self, val=0, left=None, right=None):
+        self.val = val
+        self.left = left
+        self.right = right
+    def __repr__(self):
+        return f"TreeNode({self.val})"
+
+def _ca_build_linked_list(vals):
+    if not vals:
+        return None
+    head = ListNode(vals[0])
+    cur = head
+    for v in vals[1:]:
+        cur.next = ListNode(v)
+        cur = cur.next
+    return head
+
+def _ca_linked_list_to_array(head, max_len=100):
+    out = []
+    seen = set()
+    cur = head
+    while cur is not None and len(out) < max_len:
+        oid = id(cur)
+        if oid in seen:
+            break
+        seen.add(oid)
+        out.append(getattr(cur, 'val', None))
+        cur = getattr(cur, 'next', None)
+    return out
+
+def _ca_to_jsonable(val, depth=0):
+    if depth > 12:
+        return repr(val)
+    if val is None or isinstance(val, (bool, int, float, str)):
+        return val
+    if isinstance(val, ListNode):
+        return _ca_linked_list_to_array(val)
+    if isinstance(val, (list, tuple)):
+        return [_ca_to_jsonable(x, depth + 1) for x in val]
+    if isinstance(val, set):
+        return sorted([_ca_to_jsonable(x, depth + 1) for x in val], key=lambda x: str(x))
+    if isinstance(val, dict):
+        return {str(k): _ca_to_jsonable(v, depth + 1) for k, v in val.items()}
+    return repr(val)
+
+def _ca_fmt_val(val):
+    if val is None:
+        return "None"
+    if isinstance(val, ListNode):
+        return f"ListNode({val.val}) @ {hex(id(val))}"
+    if isinstance(val, TreeNode):
+        return f"TreeNode({val.val}) @ {hex(id(val))}"
+    r = repr(val)
+    return r if len(r) <= 80 else r[:77] + "..."
+
+def _ca_type_kind(val):
+    if val is None:
+        return ("NoneType", "primitive")
+    if isinstance(val, bool):
+        return ("bool", "primitive")
+    if isinstance(val, int):
+        return ("int", "primitive")
+    if isinstance(val, float):
+        return ("float", "primitive")
+    if isinstance(val, str):
+        return ("str", "primitive")
+    if isinstance(val, ListNode):
+        return ("ListNode", "node")
+    if isinstance(val, TreeNode):
+        return ("TreeNode", "node")
+    if isinstance(val, list):
+        return ("list", "array")
+    if isinstance(val, tuple):
+        return ("tuple", "array")
+    if isinstance(val, dict):
+        return ("dict", "map")
+    if isinstance(val, set):
+        return ("set", "set")
+    return (type(val).__name__, "object")
+
+def _ca_collect_heap(roots):
+    heap = []
+    edges = []
+    visited = set()
+    queue = list(roots)
+    while queue and len(heap) < 60:
+        obj = queue.pop(0)
+        if obj is None or not isinstance(obj, (ListNode, TreeNode)):
+            continue
+        oid = hex(id(obj))
+        if oid in visited:
+            continue
+        visited.add(oid)
+        if isinstance(obj, ListNode):
+            nxt = getattr(obj, 'next', None)
+            prv = getattr(obj, 'prev', None)
+            fields = {"val": {"value": repr(obj.val), "type": type(obj.val).__name__}}
+            if nxt is not None and isinstance(nxt, ListNode):
+                nid = hex(id(nxt))
+                fields["next"] = {"value": f"ListNode @ {nid}", "type": "ListNode", "refId": nid}
+                edges.append({"fromId": oid, "field": "next", "toId": nid, "kind": "cycle" if nid in visited else "next"})
+                if nid not in visited:
+                    queue.append(nxt)
+            else:
+                fields["next"] = {"value": "None", "type": "NoneType"}
+            if prv is not None and isinstance(prv, ListNode):
+                pid = hex(id(prv))
+                fields["prev"] = {"value": f"ListNode @ {pid}", "type": "ListNode", "refId": pid}
+                edges.append({"fromId": oid, "field": "prev", "toId": pid, "kind": "prev"})
+                if pid not in visited:
+                    queue.append(prv)
+            heap.append({"id": oid, "kind": "ListNode", "label": f"ListNode({obj.val})", "val": obj.val, "fields": fields})
+        elif isinstance(obj, TreeNode):
+            lft = getattr(obj, 'left', None)
+            rgt = getattr(obj, 'right', None)
+            fields = {"val": {"value": repr(obj.val), "type": type(obj.val).__name__}}
+            for fname, child in (("left", lft), ("right", rgt)):
+                if child is not None and isinstance(child, TreeNode):
+                    cid = hex(id(child))
+                    fields[fname] = {"value": f"TreeNode @ {cid}", "type": "TreeNode", "refId": cid}
+                    edges.append({"fromId": oid, "field": fname, "toId": cid, "kind": fname})
+                    if cid not in visited:
+                        queue.append(child)
+                else:
+                    fields[fname] = {"value": "None", "type": "NoneType"}
+            heap.append({"id": oid, "kind": "TreeNode", "label": f"TreeNode({obj.val})", "val": obj.val, "fields": fields})
+    return heap, edges
+
+def _ca_find_primary_fn(ns):
+    for k, v in ns.items():
+        if callable(v) and not k.startswith('_') and k not in ('ListNode', 'TreeNode') and getattr(v, '__code__', None) and v.__code__.co_filename == '<solution.py>':
+            return k, v
+    return None, None
+
+def _ca_lint_syntax(code_str):
+    try:
+        compile(code_str, '<solution.py>', 'exec')
+        return json.dumps([])
+    except SyntaxError as e:
+        ln = e.lineno or 1
+        col = e.offset or 1
+        end_ln = getattr(e, 'end_lineno', None) or ln
+        end_col = getattr(e, 'end_offset', None) or (col + 1)
+        return json.dumps([{
+            "line": ln,
+            "column": col,
+            "endLine": end_ln,
+            "endColumn": max(col + 1, end_col),
+            "message": f"{type(e).__name__}: {e.msg}",
+            "code": type(e).__name__,
+        }])
+
+def _ca_prepare_args(raw_args, has_linked_list=False):
+    if not isinstance(raw_args, list):
+        return []
+    out = []
+    for idx, a in enumerate(raw_args):
+        if has_linked_list and idx == 0 and isinstance(a, list):
+            out.append(_ca_build_linked_list(a))
+        else:
+            out.append(a)
+    return out
+
+def _ca_run_trace(code_str, args_json, is_linked_list=False, max_steps=500):
+    raw_args = json.loads(args_json)
+    stdout_buf = io.StringIO()
+    old_stdout = sys.stdout
+    ns = {"__builtins__": _ca_make_sandbox_builtins(), "ListNode": ListNode, "TreeNode": TreeNode}
+    t0 = time.perf_counter()
+
+    try:
+        compiled = compile(code_str, '<solution.py>', 'exec')
+    except SyntaxError as e:
+        return json.dumps({
+            "ok": False,
+            "error": f"{type(e).__name__}: {e.msg} (Line {e.lineno or 1}, Col {e.offset or 1})",
+            "line": e.lineno or 1,
+            "column": e.offset or 1,
+        })
+
+    exec(compiled, ns)
+    fn_name, fn = _ca_find_primary_fn(ns)
+    if fn is None:
+        return json.dumps({
+            "ok": False,
+            "error": "Python SyntaxError: Expected a def function declaration.",
+            "line": 1,
+            "column": 1,
+        })
+
+    call_args = _ca_prepare_args(raw_args, is_linked_list)
+    trace_steps = []
+    runtime_shapes = {}
+    runtime_error = None
+    ret_val = None
+
+    def tracer(frame, event, arg):
+        if frame.f_code.co_filename != '<solution.py>':
+            return None
+        if event in ('line', 'return', 'exception'):
+            if len(trace_steps) >= max_steps:
+                raise RuntimeError(f"Execution exceeded {max_steps}-step trace limit (possible infinite loop)")
+            frames = []
+            variables = []
+            heap_roots = []
+            cur_f = frame
+            depth = 0
+            while cur_f is not None and cur_f.f_code.co_filename == '<solution.py>' and depth < 16:
+                f_locals = {}
+                f_typed = {}
+                for k, v in cur_f.f_locals.items():
+                    if k.startswith('__'):
+                        continue
+                    tname, kind = _ca_type_kind(v)
+                    f_locals[k] = _ca_fmt_val(v)
+                    ref_id = hex(id(v)) if isinstance(v, (ListNode, TreeNode)) else None
+                    f_typed[k] = {"value": f_locals[k], "type": tname, "refId": ref_id}
+                    if ref_id:
+                        heap_roots.append(v)
+                    if depth == 0:
+                        entries = None
+                        if isinstance(v, dict):
+                            entries = [{"key": str(dk), "value": _ca_fmt_val(dv)} for dk, dv in list(v.items())[:20]]
+                        elif isinstance(v, (list, tuple)):
+                            entries = [{"key": str(di), "value": _ca_fmt_val(dv)} for di, dv in enumerate(list(v)[:20])]
+                        variables.append({
+                            "name": k,
+                            "value": f_locals[k],
+                            "type": tname,
+                            "kind": kind,
+                            "scope": "local",
+                            "refId": ref_id,
+                            "entries": entries,
+                        })
+                        if k not in runtime_shapes:
+                            own_keys = [a for a in dir(v) if not a.startswith('__')][:25] if isinstance(v, (ListNode, TreeNode)) else []
+                            runtime_shapes[k] = {"type": tname, "protoType": tname, "ownKeys": own_keys}
+                frames.append({
+                    "frameId": f"py_f_{depth}_{cur_f.f_code.co_name}",
+                    "fnName": f"{cur_f.f_code.co_name}()",
+                    "line": cur_f.f_lineno,
+                    "locals": f_locals,
+                    "typedLocals": f_typed,
+                })
+                cur_f = cur_f.f_back
+                depth += 1
+
+            heap, edges = _ca_collect_heap(heap_roots)
+            out_lines = [l for l in stdout_buf.getvalue().splitlines()]
+            err_obj = None
+            if event == 'exception' and arg:
+                err_obj = {"name": arg[0].__name__, "message": str(arg[1])}
+
+            trace_steps.append({
+                "stepIndex": len(trace_steps),
+                "line": frame.f_lineno,
+                "column": 1,
+                "callStack": frames,
+                "variables": variables,
+                "heap": heap,
+                "edges": edges,
+                "stdout": out_lines,
+                "isLeaked": False,
+                "error": err_obj,
+                "aiInsight": f"Line {frame.f_lineno} in {frame.f_code.co_name}()" + (f" → return {_ca_fmt_val(arg)}" if event == 'return' else ""),
+            })
+        return tracer
+
+    sys.stdout = stdout_buf
+    try:
+        sys.settrace(tracer)
+        ret_val = fn(*call_args)
+    except Exception as ex:
+        runtime_error = f"{type(ex).__name__}: {ex}"
+    finally:
+        sys.settrace(None)
+        sys.stdout = old_stdout
+
+    elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
+    return json.dumps({
+        "ok": True,
+        "fnName": fn_name,
+        "returnValue": _ca_to_jsonable(ret_val),
+        "trace": trace_steps,
+        "stdout": stdout_buf.getvalue().splitlines(),
+        "elapsedMs": elapsed_ms,
+        "runtimeError": runtime_error,
+        "runtimeShapes": runtime_shapes,
+    })
+
+def _ca_run_tests(code_str, tests_json, is_linked_list=False):
+    tests = json.loads(tests_json)
+    ns = {"__builtins__": _ca_make_sandbox_builtins(), "ListNode": ListNode, "TreeNode": TreeNode}
+    try:
+        compiled = compile(code_str, '<solution.py>', 'exec')
+    except SyntaxError as e:
+        return json.dumps({
+            "ok": False,
+            "error": f"{type(e).__name__}: {e.msg} (Line {e.lineno or 1}, Col {e.offset or 1})",
+            "line": e.lineno or 1,
+            "column": e.offset or 1,
+        })
+
+    exec(compiled, ns)
+    fn_name, fn = _ca_find_primary_fn(ns)
+    if fn is None:
+        return json.dumps({
+            "ok": False,
+            "error": "Python SyntaxError: Expected a def function declaration.",
+            "line": 1,
+            "column": 1,
+        })
+
+    results = []
+    for t in tests:
+        raw_args = t.get("args")
+        if raw_args is None:
+            iv = t.get("inputValues")
+            raw_args = [iv] if iv is not None else []
+        expected = t.get("expected")
+        limit_ms = float(t.get("timeLimitMs") or 500)
+        call_args = _ca_prepare_args(raw_args, is_linked_list)
+        t0 = time.perf_counter()
+        err_msg = None
+        actual = None
+        try:
+            actual = _ca_to_jsonable(fn(*call_args))
+        except Exception as ex:
+            err_msg = f"{type(ex).__name__}: {ex}"
+        elapsed = round((time.perf_counter() - t0) * 1000, 2)
+        tle = elapsed > limit_ms
+        passed = (err_msg is None) and (not tle) and (actual == expected if expected is not None else True)
+        results.append({
+            "id": t.get("id"),
+            "suite": t.get("suite") or "Basic",
+            "name": t.get("name") or t.get("id"),
+            "passed": passed,
+            "actual": actual,
+            "actualDisplay": err_msg if err_msg else json.dumps(actual),
+            "expectedDisplay": t.get("expectedDisplay") or json.dumps(expected),
+            "elapsedMs": elapsed,
+            "timeLimitMs": limit_ms,
+            "timeLimitExceeded": tle,
+            "leaks": 0,
+            "error": err_msg if err_msg else (f"TIME_LIMIT_EXCEEDED ({elapsed}ms > {limit_ms}ms)" if tle else None),
+        })
+
+    return json.dumps({"ok": True, "fnName": fn_name, "results": results})
+`;
+
+async function ensurePyodideLoaded() {
+  if (pyodideInstance) return pyodideInstance;
+  if (pyodideReadyPromise) return pyodideReadyPromise;
+
+  pyodideReadyPromise = (async () => {
+    self.postMessage({
+      type: 'pyodide-status',
+      status: 'loading',
+      message: 'Loading CPython 3.12 WASM (Pyodide)...',
+    });
+
+    try {
+      if (typeof self.loadPyodide !== 'function') {
+        if (!_nativeImportScripts) {
+          throw new Error('Web Worker importScripts unavailable to load Pyodide.');
+        }
+        const loaded = safeLoadVendor(PYODIDE_SCRIPT_URL);
+        if (!loaded) {
+          throw new Error(`Failed to fetch allowlisted Pyodide loader from ${PYODIDE_SCRIPT_URL}.`);
+        }
+      }
+      if (typeof self.loadPyodide !== 'function') {
+        throw new Error('Pyodide loader did not expose loadPyodide().');
+      }
+
+      // Temporarily allow Pyodide's own internal importScripts calls strictly under PYODIDE_INDEX_URL
+      const lockedImportScripts = self.importScripts;
+      self.importScripts = function (...urls) {
+        for (const u of urls) {
+          const s = String(u || '');
+          if (!s.startsWith(PYODIDE_INDEX_URL)) {
+            throw new Error(`SecurityError: importScripts blocked for non-Pyodide URL '${s}'.`);
+          }
+        }
+        return _nativeImportScripts(...urls);
+      };
+
+      let py;
+      try {
+        py = await self.loadPyodide({ indexURL: PYODIDE_INDEX_URL });
+      } finally {
+        // Immediately re-lock importScripts before any user code can run
+        self.importScripts = lockedImportScripts;
+      }
+
+      py.runPython(CA_PYODIDE_BOOTSTRAP);
+      pyodideInstance = py;
+      self.postMessage({
+        type: 'pyodide-status',
+        status: 'ready',
+        message: 'CPython 3.12 (Pyodide) Ready',
+      });
+      return py;
+    } catch (err) {
+      pyodideReadyPromise = null;
+      const msg = `Pyodide (CPython 3.12 WASM) failed to load: ${err && err.message ? err.message : String(err)}`;
+      self.postMessage({
+        type: 'pyodide-status',
+        status: 'error',
+        message: msg,
+      });
+      throw new Error(msg);
+    }
+  })();
+
+  return pyodideReadyPromise;
+}
+
+function isLinkedListCase(caseObj) {
+  const sig = String(caseObj?.fnSignatureByLang?.python || caseObj?.fnSignature || '');
+  return /\bListNode\b/.test(sig);
+}
+
+async function runPyodideTrace(codeStr, caseObj, traceInputSpec) {
+  const py = await ensurePyodideLoaded();
+  const rawArgs = Array.isArray(traceInputSpec?.args)
+    ? traceInputSpec.args
+    : traceInputSpec?.inputValues !== undefined
+    ? [traceInputSpec.inputValues]
+    : [];
+  const fn = py.globals.get('_ca_run_trace');
+  const jsonStr = fn(codeStr, JSON.stringify(rawArgs), isLinkedListCase(caseObj), 500);
+  const parsed = JSON.parse(jsonStr);
+  if (!parsed.ok) {
+    const err = new SyntaxError(parsed.error || 'Python compilation error');
+    err.line = parsed.line || 1;
+    err.column = parsed.column || 1;
+    throw err;
+  }
+  return parsed;
+}
+
+async function runPyodideTests(codeStr, caseObj, activeTests) {
+  const py = await ensurePyodideLoaded();
+  const fn = py.globals.get('_ca_run_tests');
+  const jsonStr = fn(codeStr, JSON.stringify(activeTests || []), isLinkedListCase(caseObj));
+  const parsed = JSON.parse(jsonStr);
+  if (!parsed.ok) {
+    const err = new SyntaxError(parsed.error || 'Python compilation error');
+    err.line = parsed.line || 1;
+    err.column = parsed.column || 1;
+    throw err;
+  }
+  return parsed.results || [];
+}
+
+async function lintPythonWithPyodide(codeStr) {
+  if (!pyodideInstance) return null; // Only lint live once Pyodide is warm
+  const fn = pyodideInstance.globals.get('_ca_lint_syntax');
+  const jsonStr = fn(codeStr);
+  return JSON.parse(jsonStr);
+}
+
 function transpilePythonSubsetToJs(pyCode) {
   // Real indentation-aware Python -> JS transpiler preserving exact 1-to-1 line numbers
   // so Acorn instruments the exact Python source lines & variables!
@@ -1316,10 +1826,74 @@ function transpilePythonSubsetToJs(pyCode) {
   const indentStack = [0];
   let defName = null;
 
+  function translatePyExpr(expr) {
+    let e = expr;
+    // 1. Literals & identity operators
+    e = e
+      .replace(/\bNone\b/g, 'null')
+      .replace(/\bTrue\b/g, 'true')
+      .replace(/\bFalse\b/g, 'false')
+      .replace(/\bis\s+not\s+null\b/g, '!== null')
+      .replace(/\bis\s+null\b/g, '=== null')
+      .replace(/\bis\s+not\b/g, '!==')
+      .replace(/\bis\s+/g, '=== ');
+
+    // 2. Membership operators (`not in` BEFORE `not` and `in`!)
+    //    Works accurately for Python lists (Array), strings, Sets, Maps, and dicts (Object)!
+    const memberCheck = (lhs, rhs) =>
+      `(Array.isArray(${rhs}) || typeof ${rhs} === 'string' ? (${rhs}).includes(${lhs}) : (${rhs} instanceof Set || ${rhs} instanceof Map ? (${rhs}).has(${lhs}) : Object.prototype.hasOwnProperty.call(${rhs}, ${lhs})))`;
+
+    e = e.replace(
+      /([A-Za-z0-9_.\[\]()"']+)\s+not\s+in\s+([A-Za-z0-9_.\[\]()"']+)/g,
+      (_, lhs, rhs) => `!(${memberCheck(lhs, rhs)})`
+    );
+    e = e.replace(
+      /([A-Za-z0-9_.\[\]()"']+)\s+in\s+([A-Za-z0-9_.\[\]()"']+)/g,
+      (_, lhs, rhs) => memberCheck(lhs, rhs)
+    );
+
+    // 3. Boolean operators (`and`, `or`, `not`)
+    e = e
+      .replace(/\band\b/g, '&&')
+      .replace(/\bor\b/g, '||')
+      .replace(/\bnot\s+/g, '!');
+
+    // 4. Builtin functions & common Python container/string methods
+    e = e
+      .replace(/\blen\s*\(([^)]+)\)/g, '(Array.isArray($1) || typeof ($1) === "string" ? ($1).length : (($1) instanceof Set || ($1) instanceof Map ? ($1).size : Object.keys($1).length))')
+      .replace(/\babs\s*\(/g, 'Math.abs(')
+      .replace(/\bmin\s*\(/g, 'Math.min(')
+      .replace(/\bmax\s*\(/g, 'Math.max(')
+      .replace(/\bint\s*\(/g, 'Math.trunc(Number(') // note: only simple 1-arg int(x) handled below safely
+      .replace(/\bprint\s*\(/g, 'console.log(')
+      .replace(/\.append\s*\(/g, '.push(')
+      .replace(/\.strip\s*\(\s*\)/g, '.trim()')
+      .replace(/\.lstrip\s*\(\s*\)/g, '.trimStart()')
+      .replace(/\.rstrip\s*\(\s*\)/g, '.trimEnd()')
+      .replace(/\.lower\s*\(\s*\)/g, '.toLowerCase()')
+      .replace(/\.upper\s*\(\s*\)/g, '.toUpperCase()')
+      .replace(/\.startswith\s*\(/g, '.startsWith(')
+      .replace(/\.endswith\s*\(/g, '.endsWith(')
+      .replace(/\.find\s*\(/g, '.indexOf(')
+      .replace(/\(([^)]+)\)\s*\/\/\s*(\d+)/g, 'Math.floor(($1) / $2)')
+      .replace(/([A-Za-z0-9_\]]+)\s*\/\/\s*([A-Za-z0-9_]+)/g, 'Math.floor($1 / $2)');
+
+    // Undo unsafe Math.trunc(Number( if unbalanced; instead handle simple int(x) cleanly:
+    e = e.replace(/Math\.trunc\(Number\(([^()]+)\)/g, 'Math.trunc(Number($1))');
+
+    return e;
+  }
+
   for (let i = 0; i < rawLines.length; i++) {
     const raw = rawLines[i];
     const trimmed = raw.trim();
     if (!trimmed || trimmed.startsWith('#')) {
+      outLines.push('');
+      continue;
+    }
+
+    // Ignore Python import statements cleanly while preserving line count
+    if (/^(?:import|from)\s+/.test(trimmed)) {
       outLines.push('');
       continue;
     }
@@ -1332,30 +1906,70 @@ function transpilePythonSubsetToJs(pyCode) {
     }
 
     let line = trimmed.replace(/#.*$/, '').trim();
-    // Translate Python keywords/operators safely
-    line = line
-      .replace(/\bNone\b/g, 'null')
-      .replace(/\bTrue\b/g, 'true')
-      .replace(/\bFalse\b/g, 'false')
-      .replace(/\bis\s+not\s+null\b/g, '!== null')
-      .replace(/\bis\s+null\b/g, '=== null')
-      .replace(/\bis\s+/g, '=== ')
-      .replace(/\band\b/g, '&&')
-      .replace(/\bor\b/g, '||')
-      .replace(/\bnot\s+/g, '!')
-      .replace(/\blen\s*\(([^)]+)\)/g, '($1).length')
-      .replace(/\(([^)]+)\)\s*\/\/\s*(\d+)/g, 'Math.floor(($1) / $2)')
-      .replace(/([A-Za-z0-9_\]]+)\s*\/\/\s*([A-Za-z0-9_]+)/g, 'Math.floor($1 / $2)')
-      .replace(/\b([A-Za-z_][A-Za-z0-9_]*)\s+in\s+([A-Za-z_][A-Za-z0-9_]*)\b/g, 'Object.prototype.hasOwnProperty.call($2, $1)')
-      .replace(/\bprint\s*\(/g, 'console.log(');
 
-    const defMatch = line.match(/^def\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*\(([^)]*)\)\s*:$/);
-    if (defMatch) {
-      if (!defName) defName = defMatch[1];
-      indentStack.push(indent + 1);
-      outLines.push(`${closePrefix}function ${defMatch[1]}(${defMatch[2]}) {`);
+    if (line === 'pass') {
+      outLines.push(`${closePrefix};`);
       continue;
     }
+
+    // `def name(a: int, b: list[int] = []) -> bool:` (supports optional type annotations & return type!)
+    const defMatch = line.match(/^def\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*\(([^)]*)\)(?:\s*->\s*[^:]+)?\s*:$/);
+    if (defMatch) {
+      if (!defName) defName = defMatch[1];
+      const cleanParams = defMatch[2]
+        .split(',')
+        .map((p) => {
+          const t = p.trim();
+          if (!t) return '';
+          const eqIdx = t.indexOf('=');
+          if (eqIdx >= 0) {
+            const pName = t.slice(0, eqIdx).split(':')[0].trim();
+            const pDef = translatePyExpr(t.slice(eqIdx + 1).trim());
+            return `${pName} = ${pDef}`;
+          }
+          return t.split(':')[0].trim();
+        })
+        .filter(Boolean)
+        .join(', ');
+      indentStack.push(indent + 1);
+      outLines.push(`${closePrefix}function ${defMatch[1]}(${cleanParams}) {`);
+      continue;
+    }
+
+    // `for i in range(...):` (must run BEFORE general `in` operator translation!)
+    const forRangeMatch = line.match(/^for\s+([a-zA-Z_][a-zA-Z0-9_]*)\s+in\s+range\s*\((.+)\)\s*:$/);
+    if (forRangeMatch) {
+      const rArgs = forRangeMatch[2].split(',').map((s) => translatePyExpr(s.trim()));
+      const v = forRangeMatch[1];
+      indentStack.push(indent + 1);
+      if (rArgs.length === 1) {
+        outLines.push(`${closePrefix}for (let ${v} = 0; ${v} < (${rArgs[0]}); ${v}++) {`);
+      } else if (rArgs.length === 2) {
+        outLines.push(`${closePrefix}for (let ${v} = (${rArgs[0]}); ${v} < (${rArgs[1]}); ${v}++) {`);
+      } else {
+        outLines.push(`${closePrefix}for (let ${v} = (${rArgs[0]}); (${rArgs[2]}) > 0 ? ${v} < (${rArgs[1]}) : ${v} > (${rArgs[1]}); ${v} += (${rArgs[2]})) {`);
+      }
+      continue;
+    }
+
+    // `for i, v in enumerate(arr):`
+    const forEnumMatch = line.match(/^for\s+([a-zA-Z_]\w*)\s*,\s*([a-zA-Z_]\w*)\s+in\s+enumerate\s*\((.+)\)\s*:$/);
+    if (forEnumMatch) {
+      indentStack.push(indent + 1);
+      outLines.push(`${closePrefix}for (let [${forEnumMatch[1]}, ${forEnumMatch[2]}] of (${translatePyExpr(forEnumMatch[3])}).entries()) {`);
+      continue;
+    }
+
+    // `for x in iterable:` (must run BEFORE general `in` operator translation!)
+    const forInMatch = line.match(/^for\s+([a-zA-Z_][a-zA-Z0-9_]*)\s+in\s+(.+)\s*:$/);
+    if (forInMatch) {
+      indentStack.push(indent + 1);
+      outLines.push(`${closePrefix}for (let ${forInMatch[1]} of (${translatePyExpr(forInMatch[2])})) {`);
+      continue;
+    }
+
+    // Now translate Python expressions/operators on all non-for-header lines
+    line = translatePyExpr(line);
 
     const ifMatch = line.match(/^if\s+(.+):$/);
     if (ifMatch) {
@@ -1384,34 +1998,12 @@ function transpilePythonSubsetToJs(pyCode) {
       continue;
     }
 
-    const forRangeMatch = line.match(/^for\s+([a-zA-Z_][a-zA-Z0-9_]*)\s+in\s+range\s*\((.+)\)\s*:$/);
-    if (forRangeMatch) {
-      const rArgs = forRangeMatch[2].split(',').map((s) => s.trim());
-      const v = forRangeMatch[1];
-      indentStack.push(indent + 1);
-      if (rArgs.length === 1) {
-        outLines.push(`${closePrefix}for (let ${v} = 0; ${v} < (${rArgs[0]}); ${v}++) {`);
-      } else if (rArgs.length === 2) {
-        outLines.push(`${closePrefix}for (let ${v} = (${rArgs[0]}); ${v} < (${rArgs[1]}); ${v}++) {`);
-      } else {
-        outLines.push(`${closePrefix}for (let ${v} = (${rArgs[0]}); (${rArgs[2]}) > 0 ? ${v} < (${rArgs[1]}) : ${v} > (${rArgs[1]}); ${v} += (${rArgs[2]})) {`);
-      }
-      continue;
-    }
-
-    const forInMatch = line.match(/^for\s+([a-zA-Z_][a-zA-Z0-9_]*)\s+in\s+(.+)\s*:$/);
-    if (forInMatch) {
-      indentStack.push(indent + 1);
-      outLines.push(`${closePrefix}for (let ${forInMatch[1]} of (${forInMatch[2]})) {`);
-      continue;
-    }
-
-    // Tuple swap / multi-assign: a, b = x, y
+    // Tuple swap / multi-assign: a, b = x, y (simultaneous evaluation!)
     const multiAssign = line.match(/^([a-zA-Z_][a-zA-Z0-9_]*)\s*,\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*(.+)$/);
     if (multiAssign) {
       const rhs = multiAssign[3].split(',').map((s) => s.trim());
       if (rhs.length === 2) {
-        outLines.push(`${closePrefix}var ${multiAssign[1]} = ${rhs[0]}; var ${multiAssign[2]} = ${rhs[1]};`);
+        outLines.push(`${closePrefix}var ${multiAssign[1]}, ${multiAssign[2]}; [${multiAssign[1]}, ${multiAssign[2]}] = [${rhs[0]}, ${rhs[1]}];`);
         continue;
       }
     }
@@ -1450,10 +2042,10 @@ function transpilePythonSubsetToJs(pyCode) {
   let trailing = '';
   while (indentStack.length > 1) {
     indentStack.pop();
-    trailing += ' }';
+    trailing += '} ';
   }
   if (trailing) {
-    outLines[outLines.length - 1] = (outLines[outLines.length - 1] || '') + trailing;
+    outLines.push(trailing.trim());
   }
 
   if (!defName) {
@@ -1507,12 +2099,25 @@ function compileCppToInstrumentedJs(cppCode) {
       return `console.log(${cleaned});`;
     });
 
-    // Convert pointer arrow `->` and `nullptr`
-    line = line.replace(/->/g, '.').replace(/\bnullptr\b/g, 'null');
+    // Convert pointer arrow `->`, `nullptr`, and `NULL`
+    line = line.replace(/->/g, '.').replace(/\b(?:nullptr|NULL)\b/g, 'null');
 
-    // Convert C++ typed pointer declarations: ListNode *slow = head, *fast = head;
+    // Convert range-based for loops: `for (int x : nums)` / `for (const auto& x : nums)`
     line = line.replace(
-      /^(\s*)(?:const\s+)?(?:ListNode|TreeNode|DNode|StackNode|Node|int|long|bool|double|float|auto|std::string)\s*\*?\s+/,
+      /\bfor\s*\(\s*(?:const\s+)?(?:auto|int|long|double|float|char|bool|std::string|[A-Za-z_]\w*)\s*[*&]*\s+([A-Za-z_]\w*)\s*:\s*([^)]+)\)/g,
+      'for (let $1 of ($2))'
+    );
+
+    // Convert C++ STL container declarations
+    line = line.replace(/^(\s*)(?:std::)?unordered_map<[^>]+>\s+([A-Za-z_]\w*)\s*;/g, '$1let $2 = {};');
+    line = line.replace(/^(\s*)(?:std::)?map<[^>]+>\s+([A-Za-z_]\w*)\s*;/g, '$1let $2 = {};');
+    line = line.replace(/^(\s*)(?:std::)?(?:unordered_set|set)<[^>]+>\s+([A-Za-z_]\w*)\s*;/g, '$1let $2 = new Set();');
+    line = line.replace(/^(\s*)(?:std::)?vector<[^>]+>\s+([A-Za-z_]\w*)\s*;/g, '$1let $2 = [];');
+    line = line.replace(/^(\s*)(?:std::)?vector<[^>]+>\s+([A-Za-z_]\w*)\s*=\s*\{([^}]*)\}\s*;/g, '$1let $2 = [$3];');
+
+    // Convert C++ typed pointer/primitive declarations: ListNode *slow = head, *fast = head;
+    line = line.replace(
+      /^(\s*)(?:const\s+)?(?:unsigned\s+|long\s+)?(?:ListNode|TreeNode|DNode|StackNode|Node|int|long|bool|double|float|char|size_t|auto|std::string|string)\s*\*?\s+/,
       '$1let '
     );
     // Clean secondary pointer stars in comma declarations: , *fast = head
@@ -1525,11 +2130,19 @@ function compileCppToInstrumentedJs(cppCode) {
     line = line.replace(/std::make_shared<Buffer>\(([^,]+),\s*([^)]+)\)/g, '{ size: $1, owner: $2 }');
     line = line.replace(/(\w+\.\w+)\.reset\(\)/g, '$1 = null');
     line = line.replace(/std::pair\{\s*(\w+)\s*,\s*(\w+)\s*\}/g, '{ session: $1, buffer: $2 }');
-    // Convert std::unordered_map / vector helpers for algorithmic C++ cases
-    line = line.replace(/^(\s*)std::unordered_map<[^>]+>\s+([A-Za-z_][A-Za-z0-9_]*)\s*;/g, '$1let $2 = {};');
-    line = line.replace(/for\s*\(\s*int\s+/g, 'for (let ');
+    // Convert common C++ STL methods & algorithms
+    line = line.replace(/for\s*\(\s*(?:int|size_t|long|auto)\s+/g, 'for (let ');
     line = line.replace(/\.size\(\)/g, '.length');
-    line = line.replace(/([A-Za-z_][A-Za-z0-9_]*)\.count\(([^)]+)\)/g, 'Object.prototype.hasOwnProperty.call($1, $2)');
+    line = line.replace(/\.length\(\)/g, '.length');
+    line = line.replace(/\.empty\(\)/g, '.length === 0');
+    line = line.replace(/\.push_back\(/g, '.push(');
+    line = line.replace(/\.emplace_back\(/g, '.push(');
+    line = line.replace(/\.pop_back\(\)/g, '.pop()');
+    line = line.replace(/\.front\(\)/g, '[0]');
+    line = line.replace(/\.back\(\)/g, '.at(-1)');
+    line = line.replace(/\bstd::(?:max|min|abs|floor|ceil|sqrt|pow)\s*\(/g, (m) => `Math.${m.replace(/^std::/, '')}`);
+    line = line.replace(/([A-Za-z_][A-Za-z0-9_]*)\.count\(([^)]+)\)/g, '($1 instanceof Set ? $1.has($2) : Object.prototype.hasOwnProperty.call($1, $2))');
+    line = line.replace(/([A-Za-z_][A-Za-z0-9_]*)\.insert\(([^)]+)\)/g, '($1 instanceof Set ? $1.add($2) : ($1[$2] = true))');
     line = line.replace(/return\s*\{\s*([^}]+)\s*\}\s*;/g, 'return [$1];');
 
     out.push(line);
@@ -2078,9 +2691,31 @@ function buildDynamicTestsForCase(caseObj, lang, seedOpt) {
   return tests;
 }
 
-self.onmessage = function (e) {
+self.onmessage = async function (e) {
   const { runId, mode, caseObj, codeStr, language, vizInput, seed, testGeneratorCode, fnSignature, suiteTimeLimits, solutionCode } = e.data || {};
   const lang = language || 'javascript';
+
+  // Background Pyodide (CPython 3.12 WASM) warmup
+  if (mode === 'pyodide-warmup') {
+    try {
+      await ensurePyodideLoaded();
+      self.postMessage({ runId, ok: true, pyodideReady: true });
+    } catch (err) {
+      self.postMessage({ runId, ok: false, pyodideReady: false, error: err && err.message ? err.message : String(err) });
+    }
+    return;
+  }
+
+  // Live CPython compile() syntax diagnostics for Monaco editor
+  if (mode === 'pyodide-lint') {
+    try {
+      const diagnostics = await lintPythonWithPyodide(codeStr || '');
+      self.postMessage({ runId, ok: true, diagnostics: diagnostics || [], warm: Boolean(pyodideInstance) });
+    } catch (err) {
+      self.postMessage({ runId, ok: false, diagnostics: [], error: err && err.message ? err.message : String(err) });
+    }
+    return;
+  }
 
   // Dedicated Studio / Docs Test Suite Validation & Reference Solution Dry-Run mode
   if (mode === 'validateTestSuite') {
@@ -2202,29 +2837,47 @@ self.onmessage = function (e) {
       if (caseObj && typeof caseObj.testGeneratorCode === 'string' && caseObj.testGeneratorCode.trim()) {
         activeTests = buildDynamicTestsForCase(caseObj, lang, seed);
       }
-      const { fn: userFn } = compileUninstrumentedFn(codeStr, lang);
-      results = activeTests.map((t) => runSingleTest(caseObj, t, userFn));
+      if (lang === 'python') {
+        // Strict real CPython 3.12 WASM (Pyodide) test runner — no fallback
+        results = await runPyodideTests(codeStr, caseObj, activeTests);
+      } else {
+        const { fn: userFn } = compileUninstrumentedFn(codeStr, lang);
+        results = activeTests.map((t) => runSingleTest(caseObj, t, userFn));
+      }
     }
 
-    // 2. Real AST-instrumented step-by-step execution trace for the selected visualizer input
+    // 2. Real step-by-step execution trace for the selected visualizer input
     const traceInputSpec = vizInput
       ? { ...vizInput, forTrace: true }
       : activeTests && activeTests[0]
       ? { ...activeTests[0], forTrace: true }
       : { inputValues: [10, 20, 30], forTrace: true };
 
-    const traceRun = executeAndTraceLanguage(
-      codeStr,
-      lang,
-      (tracker) => buildInputForCase(caseObj, traceInputSpec, tracker),
-      (ret, pack, tracker, err) => evaluatePostCheck(caseObj, ret, pack, tracker, err)
-    );
+    let traceRun;
+    if (lang === 'python') {
+      // Strict real CPython 3.12 WASM (Pyodide) + sys.settrace stepper — no fallback
+      traceRun = await runPyodideTrace(codeStr, caseObj, traceInputSpec);
+    } else {
+      traceRun = executeAndTraceLanguage(
+        codeStr,
+        lang,
+        (tracker) => buildInputForCase(caseObj, traceInputSpec, tracker),
+        (ret, pack, tracker, err) => evaluatePostCheck(caseObj, ret, pack, tracker, err)
+      );
+    }
 
     self.postMessage({
       runId,
       ok: true,
       language: lang,
-      compiler: lang === 'typescript' ? 'TypeScript 5.9 + Acorn AST' : lang === 'javascript' ? 'Acorn ES2022 AST' : lang === 'python' ? 'Python AST Stepper' : 'C++ Pointer/Heap Compiler',
+      compiler:
+        lang === 'typescript'
+          ? 'TypeScript 5.9 + Acorn AST'
+          : lang === 'javascript'
+          ? 'Acorn ES2022 AST'
+          : lang === 'python'
+          ? 'CPython 3.12 (Pyodide WASM) + sys.settrace'
+          : 'C++ Pointer/Heap Compiler',
       results,
       generatedTests: activeTests,
       trace: traceRun.trace,

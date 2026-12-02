@@ -599,3 +599,97 @@ test('Visualizer worker preserves outer scope variables inside nested blocks eve
   assert.equal(line7Names.get('doubled')?.value, '4');
   assert.equal(line7Names.get('total')?.scope, 'outer');
 });
+
+test('CodeArenaLangEngines & IntelliSense provide VS Code-grade completions, hover, signature help, definitions, symbols, references & formatting across JS/TS/Python/C++', () => {
+  const langSrc = readFileSync(join(process.cwd(), 'public', 'lang-engines.js'), 'utf8');
+  const intSrc = readFileSync(join(process.cwd(), 'public', 'intellisense.js'), 'utf8');
+  const fakeWindow: Record<string, unknown> = {};
+  new Function('window', langSrc)(fakeWindow);
+  new Function('window', intSrc)(fakeWindow);
+
+  const E = fakeWindow.CodeArenaLangEngines as {
+    getCompletions: (code: string, offset: number, lang: string, ctx?: Record<string, unknown>) => {
+      mode?: string;
+      isNumericDotFix?: boolean;
+      items: Array<{ label: string; numericDotFix?: { rawNum: string } }>;
+    };
+    getHoverInfo: (code: string, line: number, col: number, word: string, lang: string) => string[] | null;
+    getSignatureHelp: (code: string, offset: number, lang: string) => {
+      signatures: Array<{ label: string }>;
+      activeParameter: number;
+    } | null;
+    getDefinition: (code: string, line: number, col: number, word: string, lang: string) => {
+      isStdlib: boolean;
+      lineNumber?: number;
+      range?: { startLineNumber: number };
+    } | null;
+    analyzeDocument: (code: string, lang: string) => {
+      symbols: Array<{ name: string; kind: string; children: Array<{ name: string }> }>;
+    };
+    findAllOccurrences: (code: string, word: string, lang: string) => Array<{ range: { startLineNumber: number } }>;
+    getInlayHints: (code: string, lang: string) => Array<{ label: string }>;
+    formatDocument: (code: string, lang: string, tabSize?: number) => string;
+  };
+  assert.ok(E, 'CodeArenaLangEngines should attach to window');
+
+  // JavaScript / TypeScript expression literals & chaining
+  assert.ok(E.getCompletions('[].inc', 6, 'javascript').items.some((i) => i.label === 'includes'));
+  assert.ok(E.getCompletions('(1).toS', 7, 'javascript').items.some((i) => i.label === 'toString'));
+  const numFix = E.getCompletions('1.toS', 5, 'javascript');
+  assert.equal(numFix.isNumericDotFix, true);
+  assert.ok(numFix.items.some((i) => i.label === 'toString' && i.numericDotFix?.rawNum === '1'));
+  assert.ok(E.getCompletions('"".trim().split(",").inc', 24, 'typescript').items.some((i) => i.label === 'includes'));
+
+  // Python expression literals, chaining, stdlib imports, signature help, hover, virtual stdlib peek def, symbols & inlay hints
+  assert.ok(E.getCompletions("''.str", 6, 'python').items.some((i) => i.label === 'strip'));
+  assert.ok(E.getCompletions('[].app', 6, 'python').items.some((i) => i.label === 'append'));
+  assert.ok(E.getCompletions('(1).bit', 7, 'python').items.some((i) => i.label === 'bit_length'));
+  assert.ok(E.getCompletions('"".strip().split().app', 22, 'python').items.some((i) => i.label === 'append'));
+  const pyProg = 'from collections import deque\ndef solve(nums: list[int]) -> int:\n    q = deque()\n    q.app';
+  assert.ok(E.getCompletions(pyProg, pyProg.length, 'python').items.some((i) => i.label === 'appendleft'));
+  const pySig = E.getSignatureHelp("''.replace('a', ", 16, 'python');
+  assert.ok(pySig && pySig.activeParameter === 1 && pySig.signatures[0].label.includes('replace'));
+  const pyHover = E.getHoverInfo("s = ''.strip()", 1, 9, 'strip', 'python');
+  assert.ok(pyHover && pyHover.join('\n').includes('strip'));
+  const pyDef = E.getDefinition("s = ''.strip()", 1, 9, 'strip', 'python');
+  assert.ok(pyDef && pyDef.isStdlib && (pyDef.lineNumber || 0) > 0);
+  const pySyms = E.analyzeDocument('class Solver:\n    def run(self, x: int) -> int:\n        res = []\n        return len(res)', 'python');
+  assert.equal(pySyms.symbols[0]?.name, 'Solver');
+  assert.equal(pySyms.symbols[0]?.children[0]?.name, 'run');
+  assert.ok(E.getInlayHints('res = [1, 2, 3]', 'python').some((h) => h.label.includes('list')));
+
+  // C++20 STL, std:: namespace, temporary brace-init, pointer -> chain, virtual stdlib peek def, formatting
+  assert.ok(E.getCompletions('std::so', 7, 'cpp').items.some((i) => i.label === 'sort'));
+  assert.ok(E.getCompletions('std::vector<int>{}.push_', 24, 'cpp').items.some((i) => i.label === 'push_back'));
+  const cppProg = 'struct ListNode { int val; ListNode* next; };\nvoid f(ListNode* head) {\n  auto curr = head;\n  curr->next->v';
+  assert.ok(E.getCompletions(cppProg, cppProg.length, 'cpp').items.some((i) => i.label === 'val'));
+  const cppDef = E.getDefinition('std::vector<int> v; v.push_back(1);', 1, 24, 'push_back', 'cpp');
+  assert.ok(cppDef && cppDef.isStdlib && (cppDef.lineNumber || 0) > 0);
+  assert.equal(E.findAllOccurrences('int x = 1; // x\nreturn x; // "x"', 'x', 'cpp').length, 2);
+  const formattedCpp = E.formatDocument('int main() {\nint x = 1;\nreturn x;\n}', 'cpp', 2);
+  assert.ok(formattedCpp.includes('  int x = 1;'));
+});
+
+test('All code-editing and code-viewing HTML pages load lang-engines.js, intellisense.js, and ide-editor.js in order', () => {
+  const expectedPages = [
+    'arena.html',
+    'lesson-player.html',
+    'studio.html',
+    'studio-case-editor.html',
+    'studio-lesson-editor.html',
+    'trace.html',
+    'case-results.html',
+    'party-results.html',
+    'case-overview.html',
+    'lesson-overview.html',
+    'docs.html',
+    'index.html',
+  ];
+  for (const page of expectedPages) {
+    const html = readFileSync(join(process.cwd(), 'public', page), 'utf8');
+    const iLang = html.indexOf('/lang-engines.js');
+    const iInt = html.indexOf('/intellisense.js');
+    const iIde = html.indexOf('/ide-editor.js');
+    assert.ok(iLang > 0 && iInt > iLang && iIde > iInt, `${page} must load lang-engines.js -> intellisense.js -> ide-editor.js in order`);
+  }
+});

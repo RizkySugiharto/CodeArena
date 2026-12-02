@@ -56,6 +56,22 @@
       const vizInput = options.vizInput || null;
 
       if (typeof Worker === 'undefined') {
+        if (lang === 'python') {
+          resolve({
+            ok: false,
+            error: 'Pyodide (CPython 3.12 WASM) requires Web Workers, which are unavailable in this environment.',
+            results: (caseObj.tests || []).map((t) => ({
+              id: t.id,
+              passed: false,
+              actualDisplay: 'PyodideLoadError: Web Workers unavailable',
+              elapsedMs: 0,
+              leaks: 0,
+              error: true,
+            })),
+            trace: [],
+          });
+          return;
+        }
         const fallbackResults = mode === 'trace' ? null : runCaseTestSuite(caseObj, codeStr);
         resolve({
           ok: true,
@@ -64,6 +80,90 @@
           stdout: [],
           compiler: 'Fallback Engine',
         });
+        return;
+      }
+
+      // Reusable persistent Web Worker for Python (Pyodide CPython 3.12 WASM)
+      if (lang === 'python') {
+        const pyWorker = getPersistentPyodideWorker();
+        const runId = 'pyrun_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+        const effectiveTimeout = pyodideRuntimeStatus === 'ready' ? Math.max(timeoutMs, 5000) : 30000;
+        const timer = setTimeout(() => {
+          pyPendingMap.delete(runId);
+          resetPersistentPyodideWorker();
+          const timeoutErr = {
+            name: 'StepLimitError',
+            message: `Python (Pyodide) execution exceeded ${effectiveTimeout}ms kill switch (possible infinite loop or CDN timeout)`,
+          };
+          resolve({
+            ok: false,
+            error: timeoutErr.message,
+            results: (caseObj.tests || []).map((t) => ({
+              id: t.id,
+              passed: false,
+              actualDisplay: `${timeoutErr.name}: ${timeoutErr.message}`,
+              elapsedMs: effectiveTimeout,
+              leaks: 0,
+              error: true,
+            })),
+            trace: [
+              {
+                stepIndex: 0,
+                line: 1,
+                column: 1,
+                callStack: [{ frameId: 'f_timeout', fnName: 'pyodide()', line: 1, locals: { status: 'TERMINATED' } }],
+                heap: [],
+                edges: [],
+                stdout: [],
+                isLeaked: true,
+                error: timeoutErr,
+                aiInsight: timeoutErr.message,
+              },
+            ],
+          });
+        }, effectiveTimeout);
+
+        pyPendingMap.set(runId, (data) => {
+          clearTimeout(timer);
+          if (data.ok) {
+            resolve(data);
+          } else {
+            const errObj = {
+              name: 'CompilerError',
+              message: data.error || 'Python (Pyodide) compilation failed',
+            };
+            resolve({
+              ok: false,
+              error: errObj.message,
+              line: data.line || 1,
+              column: data.column || 1,
+              results: (caseObj.tests || []).map((t) => ({
+                id: t.id,
+                passed: false,
+                actualDisplay: `${errObj.name}: ${errObj.message}`,
+                elapsedMs: 0.01,
+                leaks: 0,
+                error: true,
+              })),
+              trace: [
+                {
+                  stepIndex: 0,
+                  line: data.line || 1,
+                  column: data.column || 1,
+                  callStack: [{ frameId: 'f_err', fnName: 'cpython()', line: data.line || 1, locals: { error: errObj.message } }],
+                  heap: [],
+                  edges: [],
+                  stdout: [],
+                  isLeaked: true,
+                  error: errObj,
+                  aiInsight: errObj.message,
+                },
+              ],
+            });
+          }
+        });
+
+        pyWorker.postMessage({ runId, mode, caseObj, codeStr, language: 'python', vizInput, seed: options.seed });
         return;
       }
 
@@ -155,6 +255,94 @@
       };
 
       worker.postMessage({ runId, mode, caseObj, codeStr, language: lang, vizInput, seed: options.seed });
+    });
+  };
+
+  // Persistent Pyodide (CPython 3.12 WASM) Worker Manager (shared across all pages)
+  let persistentPyWorker = null;
+  let pyodideRuntimeStatus = 'idle'; // 'idle' | 'loading' | 'ready' | 'error'
+  const pyPendingMap = new Map();
+
+  function broadcastPyodideStatus(status, message) {
+    pyodideRuntimeStatus = status;
+    window.__caPyodideStatus = status;
+    document.querySelectorAll('.ca-ide-lang-badge').forEach((badge) => {
+      if (badge.textContent && badge.textContent.startsWith('Python')) {
+        if (status === 'loading') badge.textContent = 'Python · Loading CPython...';
+        else if (status === 'ready') badge.textContent = 'Python · CPython 3.12';
+        else if (status === 'error') badge.textContent = 'Python · WASM Error';
+        else badge.textContent = 'Python';
+      }
+    });
+    if (status === 'loading' && typeof window.showToast === 'function') {
+      window.showToast(message || 'Loading CPython 3.12 WASM (Pyodide)...');
+    }
+  }
+
+  function resetPersistentPyodideWorker() {
+    if (persistentPyWorker) {
+      try { persistentPyWorker.terminate(); } catch {}
+      persistentPyWorker = null;
+    }
+    pyodideRuntimeStatus = 'idle';
+    window.__caPyodideStatus = 'idle';
+  }
+
+  function getPersistentPyodideWorker() {
+    if (persistentPyWorker) return persistentPyWorker;
+    persistentPyWorker = new Worker('/worker.js');
+    persistentPyWorker.onmessage = (e) => {
+      const data = e.data || {};
+      if (data.type === 'pyodide-status') {
+        broadcastPyodideStatus(data.status, data.message);
+        return;
+      }
+      if (data.runId && pyPendingMap.has(data.runId)) {
+        const cb = pyPendingMap.get(data.runId);
+        pyPendingMap.delete(data.runId);
+        cb(data);
+      }
+    };
+    persistentPyWorker.onerror = (err) => {
+      const msg = (err && err.message) || 'Pyodide Worker crashed.';
+      broadcastPyodideStatus('error', msg);
+      for (const [id, cb] of pyPendingMap.entries()) {
+        pyPendingMap.delete(id);
+        cb({ ok: false, error: msg });
+      }
+      resetPersistentPyodideWorker();
+    };
+    return persistentPyWorker;
+  }
+
+  window.CodeArenaPyodideWarmup = function () {
+    if (typeof Worker === 'undefined') return Promise.resolve(false);
+    if (pyodideRuntimeStatus === 'ready') return Promise.resolve(true);
+    if (pyodideRuntimeStatus === 'loading') return Promise.resolve(false);
+    return new Promise((resolve) => {
+      const w = getPersistentPyodideWorker();
+      const runId = 'pywarm_' + Date.now();
+      pyPendingMap.set(runId, (data) => resolve(Boolean(data && data.ok)));
+      w.postMessage({ runId, mode: 'pyodide-warmup', language: 'python' });
+    });
+  };
+
+  window.CodeArenaPyodideLint = function (codeStr) {
+    if (typeof Worker === 'undefined' || pyodideRuntimeStatus !== 'ready') {
+      return Promise.resolve([]);
+    }
+    return new Promise((resolve) => {
+      const w = getPersistentPyodideWorker();
+      const runId = 'pylint_' + Date.now() + '_' + Math.random().toString(36).slice(2, 5);
+      const timer = setTimeout(() => {
+        pyPendingMap.delete(runId);
+        resolve([]);
+      }, 1500);
+      pyPendingMap.set(runId, (data) => {
+        clearTimeout(timer);
+        resolve(Array.isArray(data?.diagnostics) ? data.diagnostics : []);
+      });
+      w.postMessage({ runId, mode: 'pyodide-lint', language: 'python', codeStr: String(codeStr || '') });
     });
   };
 
