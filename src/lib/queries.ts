@@ -670,3 +670,69 @@ export async function computeUserHeatmap(userId: string) {
     },
   };
 }
+
+// Lightweight SQL-projected case stats breakdown for Profile Stats page
+export async function queryUserCaseStatsSummary(user: AuthUser) {
+  const db = getDb();
+  const visibleWhere = or(
+    eq(schema.cases.visibility, 'PUBLIC'),
+    eq(schema.cases.creatorId, user.id),
+    eq(schema.cases.creatorHandle, user.handle)
+  );
+
+  const [visibleCases, solvedRows] = await Promise.all([
+    db
+      .select({
+        id: schema.cases.id,
+        difficulty: schema.cases.difficulty,
+        tags: schema.cases.tags,
+        creatorId: schema.cases.creatorId,
+        creatorHandle: schema.cases.creatorHandle,
+        solversCount: schema.cases.solversCount,
+        passRate: schema.cases.passRate,
+      })
+      .from(schema.cases)
+      .where(visibleWhere),
+    db
+      .selectDistinct({ caseId: schema.caseDrafts.caseId })
+      .from(schema.caseDrafts)
+      .where(and(eq(schema.caseDrafts.userId, user.id), eq(schema.caseDrafts.status, 'SOLVED'))),
+  ]);
+
+  const solvedIds = new Set(solvedRows.map((r) => r.caseId));
+  const difficulties = ['EASY', 'MEDIUM', 'HARD', 'BOSS'] as const;
+  const difficulty = difficulties.map((diff) => {
+    const allInDiff = visibleCases.filter((c) => c.difficulty === diff);
+    const solvedInDiff = allInDiff.filter((c) => solvedIds.has(c.id));
+    const pct = allInDiff.length ? Math.round((solvedInDiff.length / allInDiff.length) * 100) : 0;
+    return { diff, solved: solvedInDiff.length, total: allInDiff.length, pct };
+  });
+
+  const categoryList = ['Pointers', 'Recursion', 'Graphs', 'Closures', 'MemoryLeak'] as const;
+  const categories = categoryList.map((cat) => {
+    const allInCat = visibleCases.filter((c) => Array.isArray(c.tags) && c.tags.includes(cat));
+    const solvedInCat = allInCat.filter((c) => solvedIds.has(c.id));
+    const pct = allInCat.length ? Math.round((solvedInCat.length / allInCat.length) * 100) : 0;
+    return { cat, solved: solvedInCat.length, total: allInCat.length, pct };
+  });
+
+  const authoredCases = visibleCases.filter(
+    (c) => c.creatorId === user.id || c.creatorHandle === user.handle
+  );
+  const totalSolvers = authoredCases.reduce((sum, c) => sum + (Number(c.solversCount) || 0), 0);
+  const avgPassRate = authoredCases.length
+    ? Math.round(authoredCases.reduce((sum, c) => sum + (Number(c.passRate) || 0), 0) / authoredCases.length)
+    : 0;
+
+  return {
+    totalCases: visibleCases.length,
+    solvedCases: solvedIds.size,
+    difficulty,
+    categories,
+    authored: {
+      count: authoredCases.length,
+      totalSolvers,
+      avgPassRate,
+    },
+  };
+}

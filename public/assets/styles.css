@@ -150,3 +150,35 @@ html:not(.dark) *::-webkit-scrollbar-thumb:hover {
   cursor: wait !important;
   pointer-events: none !important;
 }
+
+/* Mobile-first responsive & overflow guards */
+html,
+body {
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
+.ca-code-scroll {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  max-width: 100%;
+}
+
+@media (max-width: 767px) {
+  .min-h-\[1024px\] {
+    min-height: 100vh !important;
+  }
+
+  main,
+  section,
+  article,
+  aside {
+    min-width: 0;
+  }
+
+  pre {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    max-width: 100%;
+  }
+}

@@ -8,6 +8,7 @@ import {
   loadSessionBundle,
   queryLeanCases,
   queryLeanLessons,
+  queryUserCaseStatsSummary,
   queryUserPartyHistory,
   queryUserSolvedCases,
 } from '../lib/queries.js';
@@ -103,14 +104,15 @@ pagesRoutes.get('/lessons', async (c) => {
   return c.json(payload);
 });
 
-// 4. Profile / Stats Page (1 single request: session + heatmap + top 5 solved + top 5 party battles)
+// 4. Profile / Stats Page (1 single request: session + heatmap + top 5 solved + top 5 party battles + case breakdown)
 pagesRoutes.get('/stats', requireAuth, async (c) => {
   const user = c.get('user')!;
-  const [session, heatmap, solvedCases, partyHistory] = await Promise.all([
+  const [session, heatmap, solvedCases, partyHistory, caseStats] = await Promise.all([
     loadSessionBundle(user),
     computeUserHeatmap(user.id),
     queryUserSolvedCases({ userId: user.id, limit: 5, offset: 0 }),
     queryUserPartyHistory({ userId: user.id, limit: 5, offset: 0 }),
+    queryUserCaseStatsSummary(user),
   ]);
 
   return c.json({
@@ -118,6 +120,7 @@ pagesRoutes.get('/stats', requireAuth, async (c) => {
     heatmap,
     solvedCases,
     partyHistory,
+    caseStats,
   });
 });
 

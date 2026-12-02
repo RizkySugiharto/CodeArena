@@ -318,7 +318,7 @@ describe('Random', () => {
             </p>
             <ol class="list-decimal pl-5 space-y-2 text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant my-3 leading-relaxed">
               <li><strong class="text-light-on-surface dark:text-dark-on-surface">Pick Your Language on Case Overview:</strong> Choose JavaScript, TypeScript, Python, or C++ before launching the Arena. Note that once you have an active <code class="font-mono">DRAFT</code> in one language, language switching is locked until you solve or reset that draft.</li>
-              <li><strong class="text-light-on-surface dark:text-dark-on-surface">Edit &amp; Auto-Save:</strong> Your code auto-saves per language as you type. Use IntelliSense completions (<code class="font-mono">Ctrl+Space</code>) and click <strong>Run</strong> to execute tests + update the visual trace.</li>
+              <li><strong class="text-light-on-surface dark:text-dark-on-surface">Edit &amp; Auto-Save:</strong> Your code auto-saves per language as you type. Use IntelliSense completions (<span class="hidden md:inline"><code class="font-mono">Ctrl+Space</code></span><span class="md:hidden">the <strong>Suggest</strong> button</span>) and click <strong>Run</strong> to execute tests + update the visual trace.</li>
               <li><strong class="text-light-on-surface dark:text-dark-on-surface">Submit &amp; Unlock Solutions:</strong> Click <strong>Submit Fix</strong> to run the full test suite (including freshly generated Random tests). Passing 100% awards XP, updates your daily streak, and unlocks the <strong>Solutions</strong> tab with the official reference implementation and community submissions!</li>
             </ol>
           `,
@@ -666,11 +666,11 @@ If partial tests pass:
           <div class="grid grid-cols-1 lg:grid-cols-12 gap-3">
             <label class="lg:col-span-7 flex flex-col gap-1">
               <span class="font-mono text-[11px] text-cyan-stack">test-suite.generator.ts</span>
-              <textarea rows="14" spellcheck="false" oninput="window._docsUpdatePg('pgCode', this.value)" class="w-full rounded p-3 bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline font-mono text-[12px] leading-5">${esc(docState.pgCode)}</textarea>
+              <textarea rows="14" spellcheck="false" wrap="off" oninput="window._docsUpdatePg('pgCode', this.value)" class="w-full rounded p-3 bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline font-mono text-[12px] leading-5 whitespace-pre overflow-x-auto">${esc(docState.pgCode)}</textarea>
             </label>
             <label class="lg:col-span-5 flex flex-col gap-1">
               <span class="font-mono text-[11px] text-emerald-heap">reference-solution.js</span>
-              <textarea rows="14" spellcheck="false" oninput="window._docsUpdatePg('pgSolutionCode', this.value)" class="w-full rounded p-3 bg-light-surface dark:bg-dark-surface border border-emerald-heap/40 font-mono text-[12px] leading-5 text-emerald-heap">${esc(docState.pgSolutionCode)}</textarea>
+              <textarea rows="14" spellcheck="false" wrap="off" oninput="window._docsUpdatePg('pgSolutionCode', this.value)" class="w-full rounded p-3 bg-light-surface dark:bg-dark-surface border border-emerald-heap/40 font-mono text-[12px] leading-5 text-emerald-heap whitespace-pre overflow-x-auto">${esc(docState.pgSolutionCode)}</textarea>
             </label>
           </div>
 

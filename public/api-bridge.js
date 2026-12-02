@@ -513,6 +513,8 @@
         streak: 0,
         partyWins: 0,
         partyLosses: 0,
+        casesSolved: 0,
+        casesCreated: 0,
         theme: 'dark',
         editorFontSize: 14,
         traceSpeed: '1x',
@@ -802,6 +804,7 @@
           const res = await API.getPageStats();
           applySessionBundle(res.session);
           if (res.heatmap) db.heatmap = res.heatmap;
+          if (res.caseStats) state.statsCaseBreakdown = res.caseStats;
           state.statsSolvedPreview = res.solvedCases || { items: [], total: 0, hasMore: false };
           state.statsPartyPreview = res.partyHistory || { items: [], total: 0, hasMore: false };
           db.party.history = state.statsPartyPreview.items || [];
@@ -1421,7 +1424,8 @@
     }
     commitIdeCode(patchRes.code, patchRes.code.length, patchRes.code.length, true);
     await window.handleArenaRun();
-    showToast(`Crime Scene Patch: ${patchRes.note} (Ctrl+Z to undo)`);
+    const undoHint = typeof window !== 'undefined' && window.innerWidth >= 768 ? ' (Ctrl+Z to undo)' : '';
+    showToast(`Crime Scene Patch: ${patchRes.note}${undoHint}`);
   };
 
   // Solo Crime Scene Surgical Patch (Never overwrites with full solution; strictly disabled in Party Mode)

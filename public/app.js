@@ -868,6 +868,7 @@
       studioTestPreviewSuite: 'All',
       unreadNotificationsCount: 0,
       statsModal: null,
+      statsCaseBreakdown: null,
       statsSolvedPreview: null,
       statsPartyPreview: null,
       studioOverviewCases: null,
@@ -1376,6 +1377,10 @@
       }, 0);
     }
 
+    function desktopShortcutSuffix(text) {
+      return typeof window !== 'undefined' && window.innerWidth >= 768 ? ` (${text})` : '';
+    }
+
     function handleLessonIdeUndo() {
       const mod = getActiveModule();
       if (!mod) return;
@@ -1388,7 +1393,7 @@
       hist.redo.push(current);
       const prev = hist.undo[hist.undo.length - 1];
       commitLessonIdeCode(prev, prev.length, prev.length, false);
-      showToast('Undo (Ctrl+Z)');
+      showToast(`Undo${desktopShortcutSuffix('Ctrl+Z')}`);
     }
 
     function handleLessonIdeRedo() {
@@ -1402,7 +1407,7 @@
       const next = hist.redo.pop();
       hist.undo.push(next);
       commitLessonIdeCode(next, next.length, next.length, false);
-      showToast('Redo (Ctrl+Y)');
+      showToast(`Redo${desktopShortcutSuffix('Ctrl+Y')}`);
     }
 
     function triggerLessonIdeAutocomplete(ta) {
@@ -1520,7 +1525,7 @@
         <div role="listbox" aria-label="${ariaLabel}" style="left:-9999px; top:-9999px;" class="pointer-events-auto fixed z-[60] max-w-[calc(100vw-1.5rem)] rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-indigo-signal shadow-2xl overflow-hidden">
           <div class="px-gutter-sm py-1 border-b border-light-outline dark:border-dark-outline bg-light-surface-container-low dark:bg-dark-surface-container-low flex items-center justify-between text-[11px] font-mono text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0">
             <span>IntelliSense · Symbols &amp; Members</span>
-            <span>↑↓ · Tab/Enter · Esc</span>
+            <span class="hidden md:inline">↑↓ · Tab/Enter · Esc</span>
           </div>
           <div data-ac-list class="max-h-48 overflow-y-auto divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
             ${items.map((item, idx) => `
@@ -1569,8 +1574,11 @@
       const padX = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
       const isBorderBox = style.boxSizing !== 'content-box';
 
+      const noWrap = ta.wrap === 'off' || style.whiteSpace === 'pre';
       const mirror = document.createElement('div');
-      mirror.style.cssText = 'position:absolute;top:0;left:-99999px;visibility:hidden;pointer-events:none;white-space:pre-wrap;overflow-wrap:break-word;';
+      mirror.style.cssText = noWrap
+        ? 'position:absolute;top:0;left:-99999px;visibility:hidden;pointer-events:none;white-space:pre;'
+        : 'position:absolute;top:0;left:-99999px;visibility:hidden;pointer-events:none;white-space:pre-wrap;overflow-wrap:break-word;';
       mirror.style.boxSizing = style.boxSizing;
       mirror.style.width = (isBorderBox ? ta.clientWidth : Math.max(0, ta.clientWidth - padX)) + 'px';
       mirror.style.fontSize = style.fontSize;
@@ -3845,7 +3853,7 @@
       hist.redo.push(current);
       const prev = hist.undo[hist.undo.length - 1];
       commitIdeCode(prev, prev.length, prev.length, false);
-      showToast('Undo (Ctrl+Z)');
+      showToast(`Undo${desktopShortcutSuffix('Ctrl+Z')}`);
     }
 
     function handleIdeRedo() {
@@ -3858,7 +3866,7 @@
       const next = hist.redo.pop();
       hist.undo.push(next);
       commitIdeCode(next, next.length, next.length, false);
-      showToast('Redo (Ctrl+Y)');
+      showToast(`Redo${desktopShortcutSuffix('Ctrl+Y')}`);
     }
 
     function triggerIdeAutocomplete(ta) {
@@ -4958,6 +4966,7 @@
                     </article>
                   `;
                 }).join('')}
+                </div>
               </div>
             </section>
           </main>
@@ -5276,6 +5285,7 @@
                     </article>
                   `;
                 }).join('')}
+                </div>
               </div>
               ${renderLazySentinel('cases', 'cases')}
             </section>
@@ -5414,7 +5424,7 @@
         }
         commitIdeCode(res.code, res.code.length, res.code.length, true);
         handleArenaRun();
-        showToast(`Crime Scene Patch: ${res.note} (Ctrl+Z to undo)`);
+        showToast(`Crime Scene Patch: ${res.note}${desktopShortcutSuffix('Ctrl+Z to undo')}`);
         return;
       }
       handleArenaCanvasPatch();
@@ -5823,19 +5833,20 @@
               >
                 <div class="p-gutter-md font-mono text-mono-md flex-1 min-h-0 flex flex-col gap-gutter-sm">
                   <div class="flex flex-wrap items-center justify-between gap-gutter-xs pb-gutter-sm border-b border-light-outline-variant dark:border-dark-outline-variant text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0">
-                    <div class="flex items-center gap-gutter-xs">
+                    <div class="flex flex-wrap items-center gap-gutter-xs min-w-0">
                       <span class="text-light-on-surface dark:text-dark-on-surface font-semibold">solution.${getLangMeta(isPartyMode ? (db.party.language || 'javascript') : getCaseActiveLanguage(c)).ext}</span>
-                      <button type="button" title="Undo (Ctrl+Z)" onclick="handleIdeUndo()" class="w-6 h-6 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline inline-flex items-center justify-center hover:text-light-on-surface dark:hover:text-dark-on-surface">
+                      <button type="button" title="Undo (Ctrl+Z)" onclick="handleIdeUndo()" class="w-6 h-6 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline inline-flex items-center justify-center hover:text-light-on-surface dark:hover:text-dark-on-surface shrink-0">
                         <span class="material-symbols-outlined text-label-sm">undo</span>
                       </button>
-                      <button type="button" title="Redo (Ctrl+Y)" onclick="handleIdeRedo()" class="w-6 h-6 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline inline-flex items-center justify-center hover:text-light-on-surface dark:hover:text-dark-on-surface">
+                      <button type="button" title="Redo (Ctrl+Y)" onclick="handleIdeRedo()" class="w-6 h-6 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline inline-flex items-center justify-center hover:text-light-on-surface dark:hover:text-dark-on-surface shrink-0">
                         <span class="material-symbols-outlined text-label-sm">redo</span>
                       </button>
-                      <button type="button" title="Code Completions (Ctrl+Space)" onclick="const ta=document.getElementById('arena-code-textarea'); if(ta) triggerIdeAutocomplete(ta);" class="px-gutter-xs h-6 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-cyan-stack text-mono-sm inline-flex items-center gap-gutter-xs">
-                        <span>Ctrl+Space</span>
+                      <button type="button" title="Code Completions (Ctrl+Space)" onclick="const ta=document.getElementById('arena-code-textarea'); if(ta) triggerIdeAutocomplete(ta);" class="px-gutter-xs h-6 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-cyan-stack text-mono-sm inline-flex items-center gap-gutter-xs shrink-0">
+                        <span class="hidden md:inline">Ctrl+Space</span>
+                        <span class="md:hidden">Suggest</span>
                       </button>
                     </div>
-                    <div class="flex items-center gap-gutter-sm">
+                    <div class="flex flex-wrap items-center gap-gutter-sm">
                       <button type="button" onclick="commitIdeCode(getActiveCase().starterCode, 0, 0, true); state.arenaTestResults=runCaseTestSuite(getActiveCase(), getActiveCase().starterCode); showToast('Reset to starter code'); renderApp();" class="text-amber-ai hover:underline">Reset</button>
                       <span>Spaces: 2</span>
                       <button type="button" title="Expand Code Editor into Centered Modal" onclick="state.ideExpandedModal=true; state.ideAcOpen=false; renderModal();" class="inline-flex items-center gap-gutter-xs px-gutter-sm py-0.5 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-indigo-signal text-emerald-heap hover:opacity-90 text-mono-sm">
@@ -5899,18 +5910,20 @@
                           id="arena-code-textarea"
                           aria-label="Solution Code Editor"
                           spellcheck="false"
+                          wrap="off"
                           onscroll="syncEditorGutterScroll(this, 'ide-line-gutter')"
                           onkeydown="handleIdeKeydown(event)"
                           onclick="updateIdeCursor(this)"
                           onkeyup="if(!['ArrowUp','ArrowDown','Enter','Escape','Tab'].includes(event.key)) updateIdeCursor(this)"
                           oninput="handleIdeInput(this, 'ide-line-gutter')"
                           style="font-size:${db.session.user.editorFontSize}px"
-                          class="w-full h-full flex-1 p-gutter-md bg-transparent border-0 font-mono text-light-on-surface dark:text-dark-on-surface leading-relaxed resize-none focus:ring-0"
+                          class="w-full h-full flex-1 p-gutter-md bg-transparent border-0 font-mono text-light-on-surface dark:text-dark-on-surface leading-relaxed resize-none focus:ring-0 whitespace-pre overflow-x-auto"
                         >${c.draftCode}</textarea>
                       </div>
 
                       <div class="flex flex-wrap items-center justify-between gap-gutter-xs text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0">
-                        <span>Tab: 2 spaces · Ctrl+Z/Y: Undo/Redo · Ctrl+Space or '.' : IntelliSense</span>
+                        <span class="hidden md:inline">Tab: 2 spaces · Ctrl+Z/Y: Undo/Redo · Ctrl+Space or '.' : IntelliSense</span>
+                        <span class="md:hidden">Type '.' or tap Suggest for completions</span>
                         <span class="text-cyan-stack">UTF-8 · JS</span>
                       </div>
                     </div>
@@ -6592,49 +6605,85 @@
 
       return `
         <div class="min-h-[1024px] relative flex flex-col z-10">
-          <header class="sticky top-0 z-30 border-b border-light-outline dark:border-dark-outline bg-light-surface-container dark:bg-dark-surface-container px-gutter-md h-14 flex items-center justify-between gap-gutter-md">
-            <div class="flex items-center gap-gutter-md">
-              <a href="#landing" onclick="event.preventDefault(); navigate('landing');" class="flex items-center gap-gutter-sm text-light-on-surface dark:text-dark-on-surface">
-                <span class="w-8 h-8 rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary inline-flex items-center justify-center">
-                  <span class="material-symbols-outlined text-title-md" aria-hidden="true">bug_report</span>
-                </span>
-                <span data-design-text-token="title-md" class="font-title text-title-md">CodeArena</span>
-              </a>
-              <div class="h-4 w-px bg-light-outline dark:bg-dark-outline" aria-hidden="true"></div>
-              <div class="flex items-center gap-gutter-sm">
-                <span class="px-gutter-sm py-gutter-xs rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high font-mono text-mono-sm text-cyan-stack">READ-ONLY TRACE</span>
-                <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">by ${tr.author} · ${tr.language} · ${tr.when}</span>
+          <header class="sticky top-0 z-30 border-b border-light-outline dark:border-dark-outline bg-light-surface-container dark:bg-dark-surface-container">
+            <div class="px-gutter-md h-14 flex items-center justify-between gap-gutter-sm">
+              <div class="flex items-center gap-gutter-sm md:gap-gutter-md min-w-0">
+                <a href="#landing" onclick="event.preventDefault(); navigate('landing');" class="flex items-center gap-gutter-sm text-light-on-surface dark:text-dark-on-surface shrink-0">
+                  <span class="w-8 h-8 rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary inline-flex items-center justify-center">
+                    <span class="material-symbols-outlined text-title-md" aria-hidden="true">bug_report</span>
+                  </span>
+                  <span data-design-text-token="title-md" class="font-title text-title-md">CodeArena</span>
+                </a>
+                <div class="hidden md:block h-4 w-px bg-light-outline dark:bg-dark-outline" aria-hidden="true"></div>
+                <div class="hidden md:flex items-center gap-gutter-sm min-w-0">
+                  <span class="px-gutter-sm py-gutter-xs rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high font-mono text-mono-sm text-cyan-stack shrink-0">READ-ONLY TRACE</span>
+                  <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">by ${tr.author} · ${tr.language} · ${tr.when}</span>
+                </div>
+              </div>
+
+              <div class="flex items-center gap-gutter-xs md:gap-gutter-sm shrink-0">
+                <button
+                  type="button"
+                  onclick="refreshSharedTrace()"
+                  ${state.sharedTraceRefreshing ? 'disabled' : ''}
+                  title="Refresh trace session data"
+                  aria-label="Refresh trace session data"
+                  class="hidden md:inline-flex w-8 h-8 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-cyan-stack hover:border-cyan-stack items-center justify-center transition-colors disabled:opacity-60"
+                >
+                  <span class="material-symbols-outlined text-title-md ${state.sharedTraceRefreshing ? 'animate-spin' : ''}" aria-hidden="true">refresh</span>
+                </button>
+                <button type="button" onclick="copyTextToClipboard(window.location.origin + '/trace/${tr.id}', 'Copied Permalink: /trace/${tr.id} ✓')" class="hidden md:inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-label-sm">
+                  <span class="material-symbols-outlined text-label-sm" aria-hidden="true">link</span>
+                  <span>Copy Permalink</span>
+                </button>
+                <a href="#arena" onclick="event.preventDefault(); openCaseInArena('${tr.caseId}');" class="inline-flex items-center gap-gutter-xs px-gutter-sm md:px-gutter-md py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary text-label-sm font-label whitespace-nowrap">
+                  <span class="sm:hidden">Train Solo</span>
+                  <span class="hidden sm:inline">Train This Case Solo</span>
+                </a>
+                <button
+                  type="button"
+                  aria-label="Toggle trace menu"
+                  aria-expanded="${state.traceMenuOpen ? 'true' : 'false'}"
+                  onclick="state.traceMenuOpen = !state.traceMenuOpen; renderApp();"
+                  class="md:hidden w-8 h-8 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline inline-flex items-center justify-center text-light-on-surface dark:text-dark-on-surface"
+                >
+                  <span class="material-symbols-outlined text-title-md" aria-hidden="true">${state.traceMenuOpen ? 'close' : 'menu'}</span>
+                </button>
               </div>
             </div>
-
-            <div class="flex items-center gap-gutter-sm">
-              <button
-                type="button"
-                onclick="refreshSharedTrace()"
-                ${state.sharedTraceRefreshing ? 'disabled' : ''}
-                title="Refresh trace session data"
-                aria-label="Refresh trace session data"
-                class="w-8 h-8 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-cyan-stack hover:border-cyan-stack inline-flex items-center justify-center transition-colors disabled:opacity-60"
-              >
-                <span class="material-symbols-outlined text-title-md ${state.sharedTraceRefreshing ? 'animate-spin' : ''}" aria-hidden="true">refresh</span>
-              </button>
-              <button type="button" onclick="copyTextToClipboard(window.location.origin + '/trace/${tr.id}', 'Copied Permalink: /trace/${tr.id} ✓')" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-label-sm">
-                <span class="material-symbols-outlined text-label-sm" aria-hidden="true">link</span>
-                <span>Copy Permalink</span>
-              </button>
-              <a href="#arena" onclick="event.preventDefault(); openCaseInArena('${tr.caseId}');" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary text-label-sm font-label">
-                <span>Train This Case Solo</span>
-              </a>
-            </div>
+            ${state.traceMenuOpen ? `
+              <div class="md:hidden border-t border-light-outline dark:border-dark-outline bg-light-surface-container-low dark:bg-dark-surface-container-low px-gutter-md py-gutter-sm flex flex-col gap-gutter-sm">
+                <div class="flex flex-wrap items-center gap-gutter-xs">
+                  <span class="px-gutter-sm py-gutter-xs rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high font-mono text-mono-sm text-cyan-stack">READ-ONLY TRACE</span>
+                  <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">by ${tr.author} · ${tr.language} · ${tr.when}</span>
+                </div>
+                <div class="flex items-center gap-gutter-sm">
+                  <button
+                    type="button"
+                    onclick="refreshSharedTrace()"
+                    ${state.sharedTraceRefreshing ? 'disabled' : ''}
+                    class="flex-1 inline-flex items-center justify-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-cyan-stack text-label-sm disabled:opacity-60"
+                  >
+                    <span class="material-symbols-outlined text-label-sm ${state.sharedTraceRefreshing ? 'animate-spin' : ''}" aria-hidden="true">refresh</span>
+                    <span>Refresh</span>
+                  </button>
+                  <button type="button" onclick="copyTextToClipboard(window.location.origin + '/trace/${tr.id}', 'Copied Permalink: /trace/${tr.id} ✓')" class="flex-1 inline-flex items-center justify-center gap-gutter-xs px-gutter-sm py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-label-sm">
+                    <span class="material-symbols-outlined text-label-sm" aria-hidden="true">link</span>
+                    <span>Copy Permalink</span>
+                  </button>
+                </div>
+              </div>
+            ` : ''}
           </header>
 
           <main class="flex-1 grid grid-cols-1 lg:grid-cols-12">
-            <section aria-label="Shared Code Snapshot" class="lg:col-span-5 border-b lg:border-b-0 lg:border-r border-light-outline dark:border-dark-outline bg-light-surface-container-low dark:bg-dark-surface-container-low p-gutter-lg flex flex-col justify-between gap-gutter-md">
-              <div class="font-mono text-mono-md flex flex-col gap-gutter-xs">
-                <div class="flex items-center justify-between pb-gutter-sm border-b border-light-outline-variant dark:border-dark-outline-variant text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                  <span>${tr.fileName} (Locked Snapshot #${tr.id})</span>
-                  <span>Active Step: ${stepIdx + 1} / ${totalSteps}</span>
+            <section aria-label="Shared Code Snapshot" class="lg:col-span-5 border-b lg:border-b-0 lg:border-r border-light-outline dark:border-dark-outline bg-light-surface-container-low dark:bg-dark-surface-container-low p-gutter-md md:p-gutter-lg flex flex-col justify-between gap-gutter-md min-w-0">
+              <div class="font-mono text-mono-md flex flex-col gap-gutter-xs min-w-0">
+                <div class="flex flex-wrap items-center justify-between gap-2 pb-gutter-sm border-b border-light-outline-variant dark:border-dark-outline-variant text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  <span class="truncate">${tr.fileName} (Locked Snapshot #${tr.id})</span>
+                  <span class="shrink-0">Active Step: ${stepIdx + 1} / ${totalSteps}</span>
                 </div>
+                <div class="ca-code-scroll flex flex-col gap-gutter-xs">
                 ${lines.map((ln, idx) => {
                   const lineNum = idx + 1;
                   const isHighlight = lineNum === snap.line;
@@ -6649,6 +6698,7 @@
                   }
                   return `<div class="flex items-center gap-gutter-md px-gutter-sm py-gutter-xs text-light-on-surface-variant dark:text-dark-on-surface-variant"><span class="w-5 text-right tabular-nums">${lineNum}</span><span class="whitespace-pre">${escapeHtml(ln) || ' '}</span></div>`;
                 }).join('')}
+                </div>
               </div>
 
               <div class="rounded bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-md flex flex-col gap-gutter-xs">
@@ -7273,9 +7323,9 @@
                 return `
                   <div class="p-gutter-md bg-light-surface dark:bg-dark-surface">
                     ${state.studioCaseCodeTab === 'starter' ? `
-                      <textarea rows="8" spellcheck="false" oninput="if(!state.studioCaseDraft.starterCodeByLang) state.studioCaseDraft.starterCodeByLang={}; state.studioCaseDraft.starterCodeByLang['${curL}']=this.value; if('${curL}'===getCaseAvailableLanguages(state.studioCaseDraft)[0]) state.studioCaseDraft.starterCode=this.value; state.studioCaseVerified=false;" class="w-full rounded p-gutter-md bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline font-mono text-mono-sm leading-relaxed text-light-on-surface dark:text-dark-on-surface">${escapeHtml(curStarter)}</textarea>
+                      <textarea rows="8" spellcheck="false" wrap="off" oninput="if(!state.studioCaseDraft.starterCodeByLang) state.studioCaseDraft.starterCodeByLang={}; state.studioCaseDraft.starterCodeByLang['${curL}']=this.value; if('${curL}'===getCaseAvailableLanguages(state.studioCaseDraft)[0]) state.studioCaseDraft.starterCode=this.value; state.studioCaseVerified=false;" class="w-full rounded p-gutter-md bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline font-mono text-mono-sm leading-relaxed text-light-on-surface dark:text-dark-on-surface whitespace-pre overflow-x-auto">${escapeHtml(curStarter)}</textarea>
                     ` : `
-                      <textarea rows="8" spellcheck="false" oninput="if(!state.studioCaseDraft.solutionCodeByLang) state.studioCaseDraft.solutionCodeByLang={}; state.studioCaseDraft.solutionCodeByLang['${curL}']=this.value; if('${curL}'===getCaseAvailableLanguages(state.studioCaseDraft)[0]) state.studioCaseDraft.solutionCode=this.value; state.studioCaseVerified=false;" class="w-full rounded p-gutter-md bg-light-surface-container-low dark:bg-dark-surface-container-low border border-emerald-heap/40 font-mono text-mono-sm leading-relaxed text-emerald-heap">${escapeHtml(curSolution)}</textarea>
+                      <textarea rows="8" spellcheck="false" wrap="off" oninput="if(!state.studioCaseDraft.solutionCodeByLang) state.studioCaseDraft.solutionCodeByLang={}; state.studioCaseDraft.solutionCodeByLang['${curL}']=this.value; if('${curL}'===getCaseAvailableLanguages(state.studioCaseDraft)[0]) state.studioCaseDraft.solutionCode=this.value; state.studioCaseVerified=false;" class="w-full rounded p-gutter-md bg-light-surface-container-low dark:bg-dark-surface-container-low border border-emerald-heap/40 font-mono text-mono-sm leading-relaxed text-emerald-heap whitespace-pre overflow-x-auto">${escapeHtml(curSolution)}</textarea>
                     `}
                   </div>
                 `;
@@ -7414,9 +7464,10 @@
                       id="studio-test-generator-editor"
                       rows="${Math.max(16, Math.min(32, genLinesCount + 2))}"
                       spellcheck="false"
+                      wrap="off"
                       oninput="state.studioCaseDraft.testGeneratorCode=this.value; state.studioCaseVerified=false;"
                       placeholder="describe('Basic', () => { ... });"
-                      class="flex-1 w-full p-3 bg-transparent border-0 focus:ring-0 font-mono text-[12.5px] leading-6 text-light-on-surface dark:text-dark-on-surface resize-y"
+                      class="flex-1 w-full p-3 bg-transparent border-0 focus:ring-0 font-mono text-[12.5px] leading-6 text-light-on-surface dark:text-dark-on-surface resize-y whitespace-pre overflow-x-auto"
                     >${escapeHtml(d.testGeneratorCode || '')}</textarea>
                   </div>
                 </div>
@@ -7873,9 +7924,9 @@
                           <input type="text" value="${escapeHtml(curSig)}" oninput="const m=state.studioLessonDraft.modules[${modIdx}]; if(!m.fnSignatureByLang) m.fnSignatureByLang={}; m.fnSignatureByLang['${curL}']=this.value; if('${curL}'===getLessonAvailableLanguages(state.studioLessonDraft)[0]) m.fnSignature=this.value;" class="rounded px-gutter-sm py-1 bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline font-mono text-mono-sm text-cyan-stack" />
                         </label>
                         ${state.studioLessonCodeTab === 'starter' ? `
-                          <textarea rows="6" spellcheck="false" oninput="const m=state.studioLessonDraft.modules[${modIdx}]; if(!m.starterCodeByLang) m.starterCodeByLang={}; m.starterCodeByLang['${curL}']=this.value; if('${curL}'===getLessonAvailableLanguages(state.studioLessonDraft)[0]) m.starterCode=this.value;" class="w-full rounded p-gutter-sm bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline font-mono text-mono-sm leading-relaxed">${escapeHtml(curStart)}</textarea>
+                          <textarea rows="6" spellcheck="false" wrap="off" oninput="const m=state.studioLessonDraft.modules[${modIdx}]; if(!m.starterCodeByLang) m.starterCodeByLang={}; m.starterCodeByLang['${curL}']=this.value; if('${curL}'===getLessonAvailableLanguages(state.studioLessonDraft)[0]) m.starterCode=this.value;" class="w-full rounded p-gutter-sm bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline font-mono text-mono-sm leading-relaxed whitespace-pre overflow-x-auto">${escapeHtml(curStart)}</textarea>
                         ` : `
-                          <textarea rows="6" spellcheck="false" oninput="const m=state.studioLessonDraft.modules[${modIdx}]; if(!m.solutionCodeByLang) m.solutionCodeByLang={}; m.solutionCodeByLang['${curL}']=this.value; if('${curL}'===getLessonAvailableLanguages(state.studioLessonDraft)[0]) m.solutionCode=this.value;" class="w-full rounded p-gutter-sm bg-light-surface dark:bg-dark-surface border border-emerald-heap/40 font-mono text-mono-sm leading-relaxed text-emerald-heap">${escapeHtml(curSol)}</textarea>
+                          <textarea rows="6" spellcheck="false" wrap="off" oninput="const m=state.studioLessonDraft.modules[${modIdx}]; if(!m.solutionCodeByLang) m.solutionCodeByLang={}; m.solutionCodeByLang['${curL}']=this.value; if('${curL}'===getLessonAvailableLanguages(state.studioLessonDraft)[0]) m.solutionCode=this.value;" class="w-full rounded p-gutter-sm bg-light-surface dark:bg-dark-surface border border-emerald-heap/40 font-mono text-mono-sm leading-relaxed text-emerald-heap whitespace-pre overflow-x-auto">${escapeHtml(curSol)}</textarea>
                         `}
                       `;
                     })()}
@@ -8444,34 +8495,50 @@
     function renderStats() {
       const user = db.session.user;
       const initial = (user.name || 'N').charAt(0).toUpperCase();
+      const bd = state.statsCaseBreakdown;
       const solvedCases = db.cases.filter(c => c.status === 'SOLVED');
+      const solvedCount = bd
+        ? Number(user.casesSolved ?? bd.solvedCases ?? 0)
+        : Number(user.casesSolved ?? solvedCases.length);
+      const totalCasesCount = bd ? Number(bd.totalCases ?? 0) : db.cases.length;
       const authoredCases = db.cases.filter(c => c.creator === user.handle);
-      const totalAuthoredSolvers = authoredCases.reduce((sum, c) => sum + (Number(c.solversCount) || 0), 0);
-      const avgAuthoredPass = authoredCases.length
-        ? Math.round(authoredCases.reduce((sum, c) => sum + (Number(c.passRate) || 0), 0) / authoredCases.length)
-        : 0;
+      const authoredCount = bd && bd.authored
+        ? Number(bd.authored.count ?? 0)
+        : Number(user.casesCreated ?? authoredCases.length);
+      const totalAuthoredSolvers = bd && bd.authored
+        ? Number(bd.authored.totalSolvers ?? 0)
+        : authoredCases.reduce((sum, c) => sum + (Number(c.solversCount) || 0), 0);
+      const avgAuthoredPass = bd && bd.authored
+        ? Number(bd.authored.avgPassRate ?? 0)
+        : (authoredCases.length
+          ? Math.round(authoredCases.reduce((sum, c) => sum + (Number(c.passRate) || 0), 0) / authoredCases.length)
+          : 0);
 
       const totalParty = (Number(user.partyWins) || 0) + (Number(user.partyLosses) || 0);
       const winRate = totalParty > 0 ? Math.round(((Number(user.partyWins) || 0) / totalParty) * 100) : 0;
       const nextTierXp = Math.ceil((user.xp + 1) / 1000) * 1000;
       const xpPct = Math.min(100, Math.round(((user.xp % 1000) / 1000) * 100));
 
-      const diffStats = ['EASY', 'MEDIUM', 'HARD', 'BOSS'].map(diff => {
+      const diffStats = (bd && Array.isArray(bd.difficulty) ? bd.difficulty : ['EASY', 'MEDIUM', 'HARD', 'BOSS'].map(diff => {
         const allInDiff = db.cases.filter(c => c.difficulty === diff);
         const solvedInDiff = allInDiff.filter(c => c.status === 'SOLVED');
         const pct = allInDiff.length ? Math.round((solvedInDiff.length / allInDiff.length) * 100) : 0;
-        const barColor = diff === 'EASY' ? 'bg-emerald-heap' : diff === 'MEDIUM' ? 'bg-amber-ai' : diff === 'HARD' ? 'bg-crimson-leak' : 'bg-purple-boss';
-        const textColor = diff === 'EASY' ? 'text-emerald-heap' : diff === 'MEDIUM' ? 'text-amber-ai' : diff === 'HARD' ? 'text-crimson-leak' : 'text-purple-boss';
-        return { diff, solved: solvedInDiff.length, total: allInDiff.length, pct, barColor, textColor };
+        return { diff, solved: solvedInDiff.length, total: allInDiff.length, pct };
+      })).map(d => {
+        const barColor = d.diff === 'EASY' ? 'bg-emerald-heap' : d.diff === 'MEDIUM' ? 'bg-amber-ai' : d.diff === 'HARD' ? 'bg-crimson-leak' : 'bg-purple-boss';
+        const textColor = d.diff === 'EASY' ? 'text-emerald-heap' : d.diff === 'MEDIUM' ? 'text-amber-ai' : d.diff === 'HARD' ? 'text-crimson-leak' : 'text-purple-boss';
+        return { ...d, barColor, textColor };
       });
 
       const categories = ['Pointers', 'Recursion', 'Graphs', 'Closures', 'MemoryLeak'];
-      const catStats = categories.map(cat => {
-        const allInCat = db.cases.filter(c => (c.tags || []).includes(cat));
-        const solvedInCat = allInCat.filter(c => c.status === 'SOLVED');
-        const pct = allInCat.length ? Math.round((solvedInCat.length / allInCat.length) * 100) : 0;
-        return { cat, solved: solvedInCat.length, total: allInCat.length, pct };
-      });
+      const catStats = bd && Array.isArray(bd.categories)
+        ? bd.categories
+        : categories.map(cat => {
+            const allInCat = db.cases.filter(c => (c.tags || []).includes(cat));
+            const solvedInCat = allInCat.filter(c => c.status === 'SOLVED');
+            const pct = allInCat.length ? Math.round((solvedInCat.length / allInCat.length) * 100) : 0;
+            return { cat, solved: solvedInCat.length, total: allInCat.length, pct };
+          });
 
       // Real 26-week (182-day) contribution heatmap from /api/v1/me/heatmap
       const formatHeatmapDate = (isoDate) => {
@@ -8624,7 +8691,7 @@
 
               <article class="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline border-l-4 border-l-amber-ai p-gutter-lg flex flex-col gap-1">
                 <span class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">CASES SOLVED</span>
-                <div class="font-mono text-headline-lg text-amber-ai tabular-nums">${solvedCases.length} / ${db.cases.length}</div>
+                <div class="font-mono text-headline-lg text-amber-ai tabular-nums">${solvedCount} / ${totalCasesCount}</div>
                 <span class="font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">0-Leak Certified Solves</span>
               </article>
 
@@ -8751,7 +8818,7 @@
                   </div>
                   <div class="grid grid-cols-3 gap-gutter-sm font-mono text-center pt-1">
                     <div class="p-gutter-sm rounded bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline">
-                      <div class="text-title-md text-emerald-heap tabular-nums">${authoredCases.length}</div>
+                      <div class="text-title-md text-emerald-heap tabular-nums">${authoredCount}</div>
                       <div class="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">Authored</div>
                     </div>
                     <div class="p-gutter-sm rounded bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline">
@@ -8917,6 +8984,7 @@
                     </div>
                   `;
                 }).join('')}
+                </div>
               </div>
               <div class="flex items-center justify-between text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
                 <span>Live preview synced with JSON input</span>
@@ -9455,9 +9523,9 @@
             <!-- ROW 2: Whole Simulation Section (Row 1: Code Editor IDE Section | Row 2: Call Stack & Graph Section) -->
             <section aria-label="Interactive Lesson Simulator" class="flex flex-col gap-gutter-lg">
               <!-- Simulation Row 1: Code Editor IDE Section -->
-              <div class="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-md flex flex-col gap-gutter-sm font-mono text-mono-md">
+              <div class="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-md flex flex-col gap-gutter-sm font-mono text-mono-md min-w-0">
                 <div class="flex flex-wrap items-center justify-between gap-gutter-xs pb-gutter-sm border-b border-light-outline-variant dark:border-dark-outline-variant text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                  <div class="flex items-center gap-gutter-xs">
+                  <div class="flex flex-wrap items-center gap-gutter-xs min-w-0">
                     <span class="text-light-on-surface dark:text-dark-on-surface font-semibold">lesson_demo.${getLangMeta(mod.activeLanguage || getLessonAvailableLanguages(mod)[0]).ext}</span>
                     <div class="relative inline-block">
                       <button
@@ -9497,8 +9565,9 @@
                     <button type="button" title="Redo (Ctrl+Y)" onclick="handleLessonIdeRedo()" class="w-6 h-6 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline inline-flex items-center justify-center hover:text-light-on-surface dark:hover:text-dark-on-surface">
                       <span class="material-symbols-outlined text-label-sm">redo</span>
                     </button>
-                    <button type="button" title="Code Completions (Ctrl+Space)" onclick="const ta=document.getElementById('lesson-code-textarea'); if(ta) triggerLessonIdeAutocomplete(ta);" class="px-gutter-xs h-6 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-cyan-stack text-mono-sm inline-flex items-center gap-gutter-xs">
-                      <span>Ctrl+Space</span>
+                    <button type="button" title="Code Completions (Ctrl+Space)" onclick="const ta=document.getElementById('lesson-code-textarea'); if(ta) triggerLessonIdeAutocomplete(ta);" class="px-gutter-xs h-6 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-cyan-stack text-mono-sm inline-flex items-center gap-gutter-xs shrink-0">
+                      <span class="hidden md:inline">Ctrl+Space</span>
+                      <span class="md:hidden">Suggest</span>
                     </button>
                   </div>
 
@@ -9547,10 +9616,10 @@
                     }).join('')}
                   </div>
 
-                  <div class="lg:col-span-7 relative flex flex-col gap-gutter-xs">
-                    <div class="flex items-center justify-between text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                      <span>${mod.fnSignature || 'lesson_demo.js'}</span>
-                      <span id="lesson-ide-cursor-pos" class="text-cyan-stack tabular-nums">Ln ${state.lessonIdeCursor.line}, Col ${state.lessonIdeCursor.col}</span>
+                  <div class="lg:col-span-7 relative flex flex-col gap-gutter-xs min-w-0">
+                    <div class="flex flex-wrap items-center justify-between gap-gutter-xs text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                      <span class="min-w-0 truncate">${mod.fnSignature || 'lesson_demo.js'}</span>
+                      <span id="lesson-ide-cursor-pos" class="text-cyan-stack tabular-nums shrink-0">Ln ${state.lessonIdeCursor.line}, Col ${state.lessonIdeCursor.col}</span>
                     </div>
                     <div class="min-h-[220px] rounded bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline flex overflow-hidden focus-within:border-indigo-signal">
                       <div
@@ -9569,18 +9638,20 @@
                         id="lesson-code-textarea"
                         aria-label="Lesson code editor"
                         spellcheck="false"
+                        wrap="off"
                         onscroll="syncEditorGutterScroll(this, 'lesson-ide-line-gutter')"
                         onkeydown="handleLessonIdeKeydown(event)"
                         onclick="updateLessonIdeCursor(this)"
                         onkeyup="if(!['ArrowUp','ArrowDown','Enter','Escape','Tab'].includes(event.key)) updateLessonIdeCursor(this)"
                         oninput="handleLessonIdeInput(this, 'lesson-ide-line-gutter')"
                         style="font-size:${db.session.user.editorFontSize}px"
-                        class="w-full h-full min-h-[220px] flex-1 p-gutter-md bg-transparent border-0 font-mono text-light-on-surface dark:text-dark-on-surface leading-relaxed resize-none focus:ring-0"
+                        class="w-full h-full min-h-[220px] flex-1 p-gutter-md bg-transparent border-0 font-mono text-light-on-surface dark:text-dark-on-surface leading-relaxed resize-none focus:ring-0 whitespace-pre overflow-x-auto"
                       >${mod.code}</textarea>
                     </div>
 
                     <div class="flex flex-wrap items-center justify-between gap-gutter-xs text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                      <span>Tab: 2 spaces · Ctrl+Z/Y: Undo/Redo · Ctrl+Space or '.' : IntelliSense</span>
+                      <span class="hidden md:inline">Tab: 2 spaces · Ctrl+Z/Y: Undo/Redo · Ctrl+Space or '.' : IntelliSense</span>
+                      <span class="md:hidden">Type '.' or tap Suggest for completions</span>
                       <span class="text-cyan-stack">UTF-8 · JS</span>
                     </div>
                   </div>
@@ -9588,7 +9659,7 @@
 
                 <!-- User-Friendly Node-Style Input Data Builder -->
                 <div class="rounded bg-light-surface-container-low dark:bg-dark-surface-container-low border border-indigo-signal/50 p-gutter-sm flex flex-col gap-gutter-xs font-mono text-mono-sm">
-                  <div class="flex items-center justify-between">
+                  <div class="flex flex-wrap items-center justify-between gap-gutter-xs">
                     <span class="text-cyan-stack">Interactive Node Input Builder (Max 6 Nodes)</span>
                     <span class="text-light-on-surface-variant dark:text-dark-on-surface-variant text-[11px]">Live Heap &amp; Call Stack Sync</span>
                   </div>
@@ -10208,7 +10279,7 @@
                 <p class="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
                   Anyone with this permalink can inspect your exact code, call stack, variables, and heap graph at Step ${stm.step}.
                 </p>
-                <div class="rounded bg-light-surface-container-low dark:bg-dark-surface-container-low border border-cyan-stack/40 px-3 py-2 flex items-start gap-2 text-xs text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                <div class="hidden md:flex rounded bg-light-surface-container-low dark:bg-dark-surface-container-low border border-cyan-stack/40 px-3 py-2 items-start gap-2 text-xs text-light-on-surface-variant dark:text-dark-on-surface-variant">
                   <span class="material-symbols-outlined text-title-sm text-cyan-stack shrink-0 mt-0.5" aria-hidden="true">tips_and_updates</span>
                   <span>
                     <strong class="text-light-on-surface dark:text-dark-on-surface">Tip:</strong> This case reuses one shared trace session. Press
@@ -10241,7 +10312,7 @@
                     class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-cyan-stack/60 text-cyan-stack hover:border-cyan-stack font-label text-label-sm"
                   >
                     <span class="material-symbols-outlined text-label-sm" aria-hidden="true">sync</span>
-                    <span>Sync Now (Ctrl+S)</span>
+                    <span>Sync Now<span class="hidden md:inline"> (Ctrl+S)</span></span>
                   </button>
                   <div class="flex items-center gap-2">
                     <button type="button" onclick="state.shareTraceModal=null; renderModal();" class="px-3 py-1.5 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-label-sm">Close</button>
@@ -10639,22 +10710,23 @@
           <div class="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4" onclick="if(event.target===this){state.ideExpandedModal=false; state.ideAcOpen=false; renderModal(); renderApp();}">
             <div class="w-[92vw] max-w-5xl h-[84vh] rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-indigo-signal shadow-2xl flex flex-col overflow-hidden">
               <div class="px-gutter-lg py-gutter-sm border-b border-light-outline dark:border-dark-outline bg-light-surface-container-low dark:bg-dark-surface-container-low flex flex-wrap items-center justify-between gap-gutter-sm shrink-0">
-                <div class="flex items-center gap-gutter-sm font-mono text-mono-sm">
+                <div class="flex flex-wrap items-center gap-gutter-sm font-mono text-mono-sm min-w-0">
                   <span class="material-symbols-outlined text-cyan-stack">code</span>
                   <span class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">solution.js</span>
-                  <span class="text-light-on-surface-variant dark:text-dark-on-surface-variant">· ${c.title}</span>
-                  <button type="button" title="Undo (Ctrl+Z)" onclick="handleIdeUndo()" class="w-7 h-7 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline inline-flex items-center justify-center hover:text-light-on-surface dark:hover:text-dark-on-surface">
+                  <span class="text-light-on-surface-variant dark:text-dark-on-surface-variant truncate max-w-[200px] sm:max-w-none">· ${c.title}</span>
+                  <button type="button" title="Undo (Ctrl+Z)" onclick="handleIdeUndo()" class="w-7 h-7 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline inline-flex items-center justify-center hover:text-light-on-surface dark:hover:text-dark-on-surface shrink-0">
                     <span class="material-symbols-outlined text-label-sm">undo</span>
                   </button>
-                  <button type="button" title="Redo (Ctrl+Y)" onclick="handleIdeRedo()" class="w-7 h-7 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline inline-flex items-center justify-center hover:text-light-on-surface dark:hover:text-dark-on-surface">
+                  <button type="button" title="Redo (Ctrl+Y)" onclick="handleIdeRedo()" class="w-7 h-7 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline inline-flex items-center justify-center hover:text-light-on-surface dark:hover:text-dark-on-surface shrink-0">
                     <span class="material-symbols-outlined text-label-sm">redo</span>
                   </button>
-                  <button type="button" title="IntelliSense (Ctrl+Space)" onclick="const ta=document.getElementById('arena-modal-code-textarea'); if(ta) triggerIdeAutocomplete(ta);" class="px-gutter-sm h-7 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-cyan-stack text-mono-sm inline-flex items-center gap-gutter-xs">
-                    <span>Ctrl+Space</span>
+                  <button type="button" title="IntelliSense (Ctrl+Space)" onclick="const ta=document.getElementById('arena-modal-code-textarea'); if(ta) triggerIdeAutocomplete(ta);" class="px-gutter-sm h-7 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-cyan-stack text-mono-sm inline-flex items-center gap-gutter-xs shrink-0">
+                    <span class="hidden md:inline">Ctrl+Space</span>
+                    <span class="md:hidden">Suggest</span>
                   </button>
                 </div>
 
-                <div class="flex items-center gap-gutter-sm">
+                <div class="flex flex-wrap items-center gap-gutter-sm">
                   <button type="button" onclick="handleArenaRun(); renderModal();" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-label-sm font-label">
                     <span class="material-symbols-outlined text-label-sm" aria-hidden="true">play_arrow</span>
                     <span>Run &amp; Visualize</span>
@@ -10693,18 +10765,19 @@
                   id="arena-modal-code-textarea"
                   aria-label="Expanded Solution Code Editor"
                   spellcheck="false"
+                  wrap="off"
                   onscroll="syncEditorGutterScroll(this, 'ide-modal-line-gutter')"
                   onkeydown="handleIdeKeydown(event)"
                   onclick="updateIdeCursor(this)"
                   onkeyup="if(!['ArrowUp','ArrowDown','Enter','Escape','Tab'].includes(event.key)) updateIdeCursor(this)"
                   oninput="handleIdeInput(this, 'ide-modal-line-gutter')"
                   style="font-size:${Math.max(14, db.session.user.editorFontSize)}px"
-                  class="w-full h-full flex-1 p-gutter-md bg-transparent border-0 font-mono text-light-on-surface dark:text-dark-on-surface leading-relaxed resize-none focus:ring-0"
+                  class="w-full h-full flex-1 p-gutter-md bg-transparent border-0 font-mono text-light-on-surface dark:text-dark-on-surface leading-relaxed resize-none focus:ring-0 whitespace-pre overflow-x-auto"
                 >${c.draftCode}</textarea>
               </div>
 
-              <div class="px-gutter-lg py-1.5 border-t border-light-outline dark:border-dark-outline bg-light-surface-container-low dark:bg-dark-surface-container-low flex items-center justify-between font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0">
-                <span>${c.fnSignature || 'solution.js'} · Type '.' or press Ctrl+Space for member &amp; symbol completions</span>
+              <div class="px-gutter-lg py-1.5 border-t border-light-outline dark:border-dark-outline bg-light-surface-container-low dark:bg-dark-surface-container-low flex flex-wrap items-center justify-between gap-gutter-xs font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0">
+                <span class="min-w-0 truncate">${c.fnSignature || 'solution.js'}<span class="hidden md:inline"> · Type '.' or press Ctrl+Space for member &amp; symbol completions</span></span>
                 <div class="flex items-center gap-gutter-md">
                   <span id="ide-modal-cursor-pos" class="text-cyan-stack tabular-nums">Ln ${state.ideCursor.line}, Col ${state.ideCursor.col}</span>
                   <span>Spaces: 2 · UTF-8</span>
@@ -10728,22 +10801,23 @@
           <div class="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4" onclick="if(event.target===this){state.lessonIdeExpandedModal=false; state.lessonIdeAcOpen=false; renderModal(); renderApp();}">
             <div class="w-[92vw] max-w-5xl h-[84vh] rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-indigo-signal shadow-2xl flex flex-col overflow-hidden">
               <div class="px-gutter-lg py-gutter-sm border-b border-light-outline dark:border-dark-outline bg-light-surface-container-low dark:bg-dark-surface-container-low flex flex-wrap items-center justify-between gap-gutter-sm shrink-0">
-                <div class="flex items-center gap-gutter-sm font-mono text-mono-sm">
+                <div class="flex flex-wrap items-center gap-gutter-sm font-mono text-mono-sm min-w-0">
                   <span class="material-symbols-outlined text-cyan-stack">code</span>
                   <span class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">lesson_demo.js</span>
-                  <span class="text-light-on-surface-variant dark:text-dark-on-surface-variant">· ${mod.title}</span>
-                  <button type="button" title="Undo (Ctrl+Z)" onclick="handleLessonIdeUndo()" class="w-7 h-7 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline inline-flex items-center justify-center hover:text-light-on-surface dark:hover:text-dark-on-surface">
+                  <span class="text-light-on-surface-variant dark:text-dark-on-surface-variant truncate max-w-[200px] sm:max-w-none">· ${mod.title}</span>
+                  <button type="button" title="Undo (Ctrl+Z)" onclick="handleLessonIdeUndo()" class="w-7 h-7 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline inline-flex items-center justify-center hover:text-light-on-surface dark:hover:text-dark-on-surface shrink-0">
                     <span class="material-symbols-outlined text-label-sm">undo</span>
                   </button>
-                  <button type="button" title="Redo (Ctrl+Y)" onclick="handleLessonIdeRedo()" class="w-7 h-7 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline inline-flex items-center justify-center hover:text-light-on-surface dark:hover:text-dark-on-surface">
+                  <button type="button" title="Redo (Ctrl+Y)" onclick="handleLessonIdeRedo()" class="w-7 h-7 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline inline-flex items-center justify-center hover:text-light-on-surface dark:hover:text-dark-on-surface shrink-0">
                     <span class="material-symbols-outlined text-label-sm">redo</span>
                   </button>
-                  <button type="button" title="IntelliSense (Ctrl+Space)" onclick="const ta=document.getElementById('lesson-modal-code-textarea'); if(ta) triggerLessonIdeAutocomplete(ta);" class="px-gutter-sm h-7 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-cyan-stack text-mono-sm inline-flex items-center gap-gutter-xs">
-                    <span>Ctrl+Space</span>
+                  <button type="button" title="IntelliSense (Ctrl+Space)" onclick="const ta=document.getElementById('lesson-modal-code-textarea'); if(ta) triggerLessonIdeAutocomplete(ta);" class="px-gutter-sm h-7 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-cyan-stack text-mono-sm inline-flex items-center gap-gutter-xs shrink-0">
+                    <span class="hidden md:inline">Ctrl+Space</span>
+                    <span class="md:hidden">Suggest</span>
                   </button>
                 </div>
 
-                <div class="flex items-center gap-gutter-sm">
+                <div class="flex flex-wrap items-center gap-gutter-sm">
                   <button type="button" onclick="runLessonSimulation(); renderModal();" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary text-label-sm font-label">
                     <span class="material-symbols-outlined text-label-sm" aria-hidden="true">play_arrow</span>
                     <span>Run Code</span>
@@ -10772,18 +10846,19 @@
                   id="lesson-modal-code-textarea"
                   aria-label="Expanded Lesson Code Editor"
                   spellcheck="false"
+                  wrap="off"
                   onscroll="syncEditorGutterScroll(this, 'lesson-ide-modal-line-gutter')"
                   onkeydown="handleLessonIdeKeydown(event)"
                   onclick="updateLessonIdeCursor(this)"
                   onkeyup="if(!['ArrowUp','ArrowDown','Enter','Escape','Tab'].includes(event.key)) updateLessonIdeCursor(this)"
                   oninput="handleLessonIdeInput(this, 'lesson-ide-modal-line-gutter')"
                   style="font-size:${Math.max(14, db.session.user.editorFontSize)}px"
-                  class="w-full h-full flex-1 p-gutter-md bg-transparent border-0 font-mono text-light-on-surface dark:text-dark-on-surface leading-relaxed resize-none focus:ring-0"
+                  class="w-full h-full flex-1 p-gutter-md bg-transparent border-0 font-mono text-light-on-surface dark:text-dark-on-surface leading-relaxed resize-none focus:ring-0 whitespace-pre overflow-x-auto"
                 >${mod.code}</textarea>
               </div>
 
-              <div class="px-gutter-lg py-1.5 border-t border-light-outline dark:border-dark-outline bg-light-surface-container-low dark:bg-dark-surface-container-low flex items-center justify-between font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0">
-                <span>${mod.fnSignature || 'lesson_demo.js'} · Type '.' or press Ctrl+Space for member &amp; symbol completions</span>
+              <div class="px-gutter-lg py-1.5 border-t border-light-outline dark:border-dark-outline bg-light-surface-container-low dark:bg-dark-surface-container-low flex flex-wrap items-center justify-between gap-gutter-xs font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0">
+                <span class="min-w-0 truncate">${mod.fnSignature || 'lesson_demo.js'}<span class="hidden md:inline"> · Type '.' or press Ctrl+Space for member &amp; symbol completions</span></span>
                 <div class="flex items-center gap-gutter-md">
                   <span id="lesson-ide-modal-cursor-pos" class="text-cyan-stack tabular-nums">Ln ${state.lessonIdeCursor.line}, Col ${state.lessonIdeCursor.col}</span>
                   <span>Spaces: 2 · UTF-8</span>
