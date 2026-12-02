@@ -5108,14 +5108,16 @@
       const isSignedIn = !!(db.session && db.session.signedIn);
       const user = db.session.user;
       const inProgressCount = db.cases.filter(c => c.status === 'DRAFT').length;
+      const invitedCases = Array.isArray(db.invitedCases) ? db.invitedCases : [];
+      const invitedCount = invitedCases.length;
       const recommendedPool = db.cases.filter(c => c.status !== 'SOLVED');
       const recCase = recommendedPool[state.recommendedIndex % Math.max(1, recommendedPool.length)] || db.cases[0];
 
-      let filtered = db.cases.filter(c => {
+      const sourceCases = state.casesTab === 'Invited to Me' ? invitedCases : db.cases;
+      let filtered = sourceCases.filter(c => {
         if (state.casesTab === 'All Public Cases' && c.visibility !== 'PUBLIC') return false;
         if (state.casesTab === 'Crime Scene Specials' && !c.crimeScene) return false;
         if (state.casesTab.startsWith('In Progress') && c.status !== 'DRAFT') return false;
-        if (state.casesTab === 'Invited to Me' && c.visibility !== 'PRIVATE') return false;
         if (state.casesTab === 'My Created' && c.creator !== user.handle) return false;
 
         if (state.casesDiffFilter !== 'All' && c.difficulty !== state.casesDiffFilter.toUpperCase()) return false;
@@ -5199,7 +5201,7 @@
                     return `
                       <button role="tab" aria-selected="${isSel}" onclick="state.casesTab='${t}'; renderApp();" class="${t === 'Invited to Me' ? 'inline-flex items-center gap-gutter-xs ' : ''}px-gutter-md py-gutter-xs rounded ${isSel ? 'bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface' : 'text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface'} font-label text-label-lg">
                         <span>${t}</span>
-                        ${t === 'Invited to Me' ? '<span class="px-gutter-xs rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-mono text-mono-sm tabular-nums">1</span>' : ''}
+                        ${t === 'Invited to Me' ? `<span class="px-gutter-xs rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-mono text-mono-sm tabular-nums">${invitedCount}</span>` : ''}
                       </button>
                     `;
                   }).join('')}
@@ -6230,7 +6232,7 @@
                 </div>
                 <div class="flex flex-col gap-2">
                   <button type="button" onclick="navigate('cases')" class="px-gutter-md py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm">Back to Cases</button>
-                  <button type="button" onclick="openCaseInArena('${c.id}')" class="px-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-label text-label-sm">Re-open Arena</button>
+                  <button type="button" onclick="openCaseOverview('${c.id}')" class="px-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-label text-label-sm">Case Overview</button>
                 </div>
               </div>
             </section>

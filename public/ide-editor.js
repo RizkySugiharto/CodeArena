@@ -514,10 +514,12 @@
 
   function registerCompletionProviders(monaco) {
     // A. Python & C++: Full expression-type, stdlib, STL, import, and scope completions
+    //    For C++, also enriches with real LLVM Clang `-code-completion-at` when Clang WASM is warm!
     for (const lang of ['python', 'cpp']) {
       monaco.languages.registerCompletionItemProvider(lang, {
         triggerCharacters: lang === 'cpp' ? ['.', '>', ':', '<'] : ['.', '('],
-        provideCompletionItems: (model, position) => {
+        provideCompletionItems: async (model, position, context, token) => {
+          if (token?.isCancellationRequested) return { suggestions: [] };
           const E = global.CodeArenaLangEngines;
           if (!E) return { suggestions: [] };
           const offset = model.getOffsetAt(position);
@@ -531,15 +533,49 @@
           const res = E.getCompletions(model.getValue(), offset, lang, {
             runtimeShapes: getActiveRuntimeShapes(),
           });
-          const suggestions = (res?.items || []).slice(0, 120).map((item, idx) => ({
-            label: item.label,
-            kind: mapCompletionKind(monaco, item.kind),
-            detail: item.detail || '',
-            documentation: item.doc ? { value: item.doc } : undefined,
-            insertText: item.insert || item.label,
-            sortText: `${item.priority || 1}_${String(idx).padStart(3, '0')}`,
-            range,
-          }));
+          const seen = new Set();
+          const suggestions = [];
+
+          // Enrich C++ completions with real Clang semantic completions on explicit Ctrl+Space when warm
+          if (
+            lang === 'cpp' &&
+            global.__caCppStatus === 'ready' &&
+            !isExecutionBusy() &&
+            typeof global.CodeArenaCppComplete === 'function' &&
+            context?.triggerKind === monaco.languages.CompletionTriggerKind.Invoke
+          ) {
+            try {
+              const clangItems = await global.CodeArenaCppComplete(model.getValue(), position.lineNumber, position.column);
+              if (token?.isCancellationRequested) return { suggestions: [] };
+              for (let i = 0; i < clangItems.length; i++) {
+                const ci = clangItems[i];
+                if (!ci || !ci.label || seen.has(ci.label)) continue;
+                seen.add(ci.label);
+                suggestions.push({
+                  label: ci.label,
+                  kind: mapCompletionKind(monaco, ci.kind),
+                  detail: `${ci.detail || ''} (Clang)`,
+                  insertText: ci.insert || ci.label,
+                  sortText: `0_clang_${String(i).padStart(3, '0')}`,
+                  range,
+                });
+              }
+            } catch {}
+          }
+
+          (res?.items || []).slice(0, 120).forEach((item, idx) => {
+            if (!item || !item.label || seen.has(item.label)) return;
+            seen.add(item.label);
+            suggestions.push({
+              label: item.label,
+              kind: mapCompletionKind(monaco, item.kind),
+              detail: item.detail || '',
+              documentation: item.doc ? { value: item.doc } : undefined,
+              insertText: item.insert || item.label,
+              sortText: `${item.priority || 1}_${String(idx).padStart(3, '0')}`,
+              range,
+            });
+          });
           return { suggestions };
         },
       });
@@ -1588,7 +1624,109 @@
   }
 
   // Contextual Run (Ctrl+`) and Submit (Ctrl+Shift+`) dispatcher across all editor pages
+  let execBusyCount = 0;
+  const lockedExecButtons = new Map(); // btn -> prevDisabled
+
+  function getExecActionButtons() {
+    return document.querySelectorAll(
+      'button[onclick*="handleArenaRun"], button[onclick*="handleArenaSubmit"], button[onclick*="runLessonSimulation"], button[onclick*="studioVerifyCaseSolution"], button[onclick*="studioVerifyModuleCode"], button[onclick*="docsRunPlayground"], button[data-ca-exec-btn="true"]'
+    );
+  }
+
+  function updateExecutionBars(busy, label) {
+    document.querySelectorAll('[data-ca-exec-bar]').forEach((bar) => {
+      bar.style.display = busy ? 'flex' : 'none';
+      const lbl = bar.querySelector('[data-ca-exec-label]');
+      if (lbl && label) lbl.textContent = label;
+    });
+  }
+
+  function setExecutionBusy(busy, label) {
+    if (busy) {
+      execBusyCount += 1;
+      const msg = label || 'Executing code...';
+      updateExecutionBars(true, msg);
+      getExecActionButtons().forEach((btn) => {
+        if (!lockedExecButtons.has(btn)) {
+          lockedExecButtons.set(btn, Boolean(btn.disabled));
+        }
+        btn.disabled = true;
+        btn.setAttribute('aria-busy', 'true');
+        btn.classList.add('ca-btn-loading');
+      });
+      const globalBar = document.getElementById('ca-global-loader');
+      const globalPill = document.getElementById('ca-global-loader-pill');
+      const globalText = document.getElementById('ca-global-loader-text');
+      if (globalBar) globalBar.classList.add('is-active');
+      if (globalPill) globalPill.classList.add('is-active');
+      if (globalText && msg) globalText.textContent = msg;
+    } else {
+      execBusyCount = Math.max(0, execBusyCount - 1);
+      if (execBusyCount > 0) return;
+      updateExecutionBars(false, '');
+      for (const [btn, prevDisabled] of lockedExecButtons.entries()) {
+        if (btn && btn.isConnected) {
+          btn.disabled = prevDisabled;
+          btn.removeAttribute('aria-busy');
+          btn.classList.remove('ca-btn-loading');
+        }
+      }
+      lockedExecButtons.clear();
+      if (!global.CodeArenaLoader || !global.CodeArenaLoader.isBusy()) {
+        const globalBar = document.getElementById('ca-global-loader');
+        const globalPill = document.getElementById('ca-global-loader-pill');
+        if (globalBar) globalBar.classList.remove('is-active');
+        if (globalPill) globalPill.classList.remove('is-active');
+      }
+    }
+  }
+
+  function updateExecutionLabel(label) {
+    if (execBusyCount <= 0 || !label) return;
+    updateExecutionBars(true, label);
+    const globalText = document.getElementById('ca-global-loader-text');
+    if (globalText) globalText.textContent = label;
+  }
+
+  function isExecutionBusy() {
+    return execBusyCount > 0;
+  }
+
+  function refocusEditor(editorId) {
+    if (!editorId) return;
+    const entry = state.instances.get(editorId);
+    const ta = document.getElementById(editorId);
+    const active = document.activeElement;
+    const isBlurredToBody = !active || active === document.body || active === document.documentElement;
+    const isInsideSameEditor = Boolean(
+      (entry?.wrapper && active && entry.wrapper.contains(active)) ||
+      (ta && active === ta)
+    );
+    if (!isBlurredToBody && !isInsideSameEditor) return;
+    if (entry && entry.editor && entry.wrapper && document.body.contains(entry.wrapper)) {
+      try {
+        entry.editor.focus();
+        return;
+      } catch {}
+    }
+    if (ta && ta.isConnected && typeof ta.focus === 'function') {
+      try {
+        ta.focus();
+      } catch {}
+    }
+  }
+
+  function invokeShortcutAction(fn, editorId) {
+    const res = fn();
+    requestAnimationFrame(() => refocusEditor(editorId));
+    Promise.resolve(res).finally(() => {
+      requestAnimationFrame(() => refocusEditor(editorId));
+    });
+    return true;
+  }
+
   function executeEditorShortcut(action, editorId) {
+    if (isExecutionBusy()) return true;
     const page = document.body?.dataset?.page || global.state?.page || '';
     const isArena = page === 'arena' || String(editorId || '').startsWith('arena-');
     const isLesson = page === 'lesson-display' || String(editorId || '').startsWith('lesson-');
@@ -1596,15 +1734,15 @@
     const isStudioLesson = page === 'studio-lesson-editor' || String(editorId || '').startsWith('studio-lesson');
 
     if (action === 'submit') {
-      if (isArena && typeof global.handleArenaSubmit === 'function') { global.handleArenaSubmit(); return true; }
-      if (isLesson && typeof global.runLessonSimulation === 'function') { global.runLessonSimulation(); return true; }
-      if (isStudioCase && typeof global.studioSaveCaseForm === 'function') { global.studioSaveCaseForm(); return true; }
-      if (isStudioLesson && typeof global.studioSaveLessonForm === 'function') { global.studioSaveLessonForm(); return true; }
+      if (isArena && typeof global.handleArenaSubmit === 'function') return invokeShortcutAction(global.handleArenaSubmit, editorId);
+      if (isLesson && typeof global.runLessonSimulation === 'function') return invokeShortcutAction(global.runLessonSimulation, editorId);
+      if (isStudioCase && typeof global.studioSaveCaseForm === 'function') return invokeShortcutAction(global.studioSaveCaseForm, editorId);
+      if (isStudioLesson && typeof global.studioSaveLessonForm === 'function') return invokeShortcutAction(global.studioSaveLessonForm, editorId);
     } else {
-      if (isArena && typeof global.handleArenaRun === 'function') { global.handleArenaRun(); return true; }
-      if (isLesson && typeof global.runLessonSimulation === 'function') { global.runLessonSimulation(); return true; }
-      if (isStudioCase && typeof global.studioVerifyCaseSolution === 'function') { global.studioVerifyCaseSolution(); return true; }
-      if (isStudioLesson && typeof global.studioVerifyModuleCode === 'function') { global.studioVerifyModuleCode(); return true; }
+      if (isArena && typeof global.handleArenaRun === 'function') return invokeShortcutAction(global.handleArenaRun, editorId);
+      if (isLesson && typeof global.runLessonSimulation === 'function') return invokeShortcutAction(global.runLessonSimulation, editorId);
+      if (isStudioCase && typeof global.studioVerifyCaseSolution === 'function') return invokeShortcutAction(global.studioVerifyCaseSolution, editorId);
+      if (isStudioLesson && typeof global.studioVerifyModuleCode === 'function') return invokeShortcutAction(global.studioVerifyModuleCode, editorId);
     }
     return false;
   }
@@ -1709,6 +1847,17 @@
       wrapper.appendChild(breadcrumbsEl);
       wrapper.appendChild(settingsEl);
     }
+
+    const execBarEl = document.createElement('div');
+    execBarEl.className = 'ca-ide-exec-bar';
+    execBarEl.dataset.caExecBar = 'true';
+    execBarEl.style.display = isExecutionBusy() ? 'flex' : 'none';
+    execBarEl.innerHTML = `
+      <div class="ca-ide-exec-bar-track"><div class="ca-ide-exec-bar-fill"></div></div>
+      <span class="ca-btn-spinner" aria-hidden="true"></span>
+      <span data-ca-exec-label>Running...</span>
+    `;
+    wrapper.appendChild(execBarEl);
 
     const editorHost = document.createElement('div');
     editorHost.className = 'ca-ide-monaco-host';
@@ -1908,16 +2057,37 @@
                 updateProblemsUI(monaco, entry);
               }).catch(() => {});
             }
-          }, 180);
+            // Live Clang -fsyntax-only C++17 diagnostics via Clang/LLD WASM once warm
+            if (entry.lang === 'cpp' && typeof global.CodeArenaCppLint === 'function') {
+              global.CodeArenaCppLint(model.getValue()).then((cppDiags) => {
+                if (!model || model.isDisposed()) return;
+                const cppMarkers = (cppDiags || []).map((d) => ({
+                  severity: d.severity === 'warning' ? monaco.MarkerSeverity.Warning : monaco.MarkerSeverity.Error,
+                  code: d.code || 'clang-error',
+                  source: 'LLVM Clang (C++17 WASM)',
+                  message: d.message,
+                  startLineNumber: d.line || 1,
+                  startColumn: d.column || 1,
+                  endLineNumber: d.endLine || d.line || 1,
+                  endColumn: d.endColumn || (d.column || 1) + 2,
+                }));
+                monaco.editor.setModelMarkers(model, 'clang-wasm', cppMarkers);
+                updateProblemsUI(monaco, entry);
+              }).catch(() => {});
+            }
+          }, entry.lang === 'cpp' ? 450 : 180);
           clearTimeout(entry.symbolTimer);
           entry.symbolTimer = setTimeout(() => updateBreadcrumbsAndOutline(entry), 200);
         })
       );
     }
 
-    // Background pre-warm Pyodide CPython WASM whenever a Python editor mounts
+    // Background pre-warm Pyodide or Clang/LLD WASM whenever a Python or C++ editor mounts
     if (!readOnly && lang === 'python' && typeof global.CodeArenaPyodideWarmup === 'function') {
       global.CodeArenaPyodideWarmup();
+    }
+    if (!readOnly && lang === 'cpp' && typeof global.CodeArenaCppWarmup === 'function') {
+      global.CodeArenaCppWarmup();
     }
 
     // Cursor position -> Status bar + external cursor label + Breadcrumbs
@@ -2116,6 +2286,9 @@
     setTraceLine,
     focus,
     getDiagnostics,
+    setExecutionBusy,
+    updateExecutionLabel,
+    isExecutionBusy,
     get prefs() { return { ...state.prefs }; },
     get instances() { return state.instances; },
     isReady: () => Boolean(state.monaco),

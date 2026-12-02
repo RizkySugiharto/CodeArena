@@ -54,16 +54,37 @@
       const lang = options.language || (caseObj ? getCaseActiveLanguage(caseObj) : 'javascript') || 'javascript';
       const mode = options.mode || 'run';
       const vizInput = options.vizInput || null;
+      const isSilentTrace = Boolean(options.silent);
+      const execLabel =
+        lang === 'cpp'
+          ? 'Compiling & running C++ (Clang/LLD WASM)...'
+          : lang === 'python'
+          ? 'Running Python (CPython 3.12 WASM)...'
+          : lang === 'typescript'
+          ? 'Typechecking & running TypeScript...'
+          : 'Running JavaScript...';
+
+      if (!isSilentTrace && window.CodeArenaIDE && typeof window.CodeArenaIDE.setExecutionBusy === 'function') {
+        window.CodeArenaIDE.setExecutionBusy(true, execLabel);
+      }
+      const origResolve = resolve;
+      resolve = (val) => {
+        if (!isSilentTrace && window.CodeArenaIDE && typeof window.CodeArenaIDE.setExecutionBusy === 'function') {
+          window.CodeArenaIDE.setExecutionBusy(false);
+        }
+        origResolve(val);
+      };
 
       if (typeof Worker === 'undefined') {
-        if (lang === 'python') {
+        if (lang === 'python' || lang === 'cpp') {
+          const label = lang === 'python' ? 'Pyodide (CPython 3.12 WASM)' : 'Clang/LLD (C++17 WASM)';
           resolve({
             ok: false,
-            error: 'Pyodide (CPython 3.12 WASM) requires Web Workers, which are unavailable in this environment.',
+            error: `${label} requires Web Workers, which are unavailable in this environment.`,
             results: (caseObj.tests || []).map((t) => ({
               id: t.id,
               passed: false,
-              actualDisplay: 'PyodideLoadError: Web Workers unavailable',
+              actualDisplay: `WasmLoadError: Web Workers unavailable`,
               elapsedMs: 0,
               leaks: 0,
               error: true,
@@ -80,6 +101,90 @@
           stdout: [],
           compiler: 'Fallback Engine',
         });
+        return;
+      }
+
+      // Reusable persistent Web Worker for C++ (LLVM Clang + LLD WASM)
+      if (lang === 'cpp') {
+        const cppWorker = getPersistentCppWorker();
+        const runId = 'cpprun_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+        const effectiveTimeout = cppRuntimeStatus === 'ready' ? Math.max(timeoutMs, 35000) : 90000;
+        const timer = setTimeout(() => {
+          cppPendingMap.delete(runId);
+          resetPersistentCppWorker();
+          const timeoutErr = {
+            name: 'StepLimitError',
+            message: `C++ (Clang/LLD WASM) execution exceeded ${effectiveTimeout}ms kill switch`,
+          };
+          resolve({
+            ok: false,
+            error: timeoutErr.message,
+            results: (caseObj.tests || []).map((t) => ({
+              id: t.id,
+              passed: false,
+              actualDisplay: `${timeoutErr.name}: ${timeoutErr.message}`,
+              elapsedMs: effectiveTimeout,
+              leaks: 0,
+              error: true,
+            })),
+            trace: [
+              {
+                stepIndex: 0,
+                line: 1,
+                column: 1,
+                callStack: [{ frameId: 'f_timeout', fnName: 'clang()', line: 1, locals: { status: 'TERMINATED' } }],
+                heap: [],
+                edges: [],
+                stdout: [],
+                isLeaked: true,
+                error: timeoutErr,
+                aiInsight: timeoutErr.message,
+              },
+            ],
+          });
+        }, effectiveTimeout);
+
+        cppPendingMap.set(runId, (data) => {
+          clearTimeout(timer);
+          if (data.ok) {
+            resolve(data);
+          } else {
+            const errObj = {
+              name: 'CompilerError',
+              message: data.error || 'C++ (Clang/LLD) compilation failed',
+            };
+            resolve({
+              ok: false,
+              error: errObj.message,
+              line: data.line || 1,
+              column: data.column || 1,
+              results: (caseObj.tests || []).map((t) => ({
+                id: t.id,
+                passed: false,
+                actualDisplay: `${errObj.name}: ${errObj.message}`,
+                elapsedMs: 0.01,
+                leaks: 0,
+                error: true,
+              })),
+              trace: [
+                {
+                  stepIndex: 0,
+                  line: data.line || 1,
+                  column: data.column || 1,
+                  callStack: [{ frameId: 'f_err', fnName: 'clang++()', line: data.line || 1, locals: { error: errObj.message } }],
+                  heap: [],
+                  edges: [],
+                  stdout: [],
+                  isLeaked: true,
+                  error: errObj,
+                  aiInsight: errObj.message,
+                },
+              ],
+            });
+          }
+        });
+
+        cppWorker.postMessage({ runId, mode, caseObj, codeStr, language: 'cpp', vizInput, seed: options.seed });
         return;
       }
 
@@ -343,6 +448,121 @@
         resolve(Array.isArray(data?.diagnostics) ? data.diagnostics : []);
       });
       w.postMessage({ runId, mode: 'pyodide-lint', language: 'python', codeStr: String(codeStr || '') });
+    });
+  };
+
+  // Persistent Clang + LLD (C++17 WASM) Worker Manager (shared across all pages)
+  let persistentCppWorker = null;
+  let cppRuntimeStatus = 'idle'; // 'idle' | 'loading' | 'ready' | 'error'
+  const cppPendingMap = new Map();
+
+  function broadcastCppStatus(status, message, progress) {
+    cppRuntimeStatus = status;
+    window.__caCppStatus = status;
+    document.querySelectorAll('.ca-ide-lang-badge').forEach((badge) => {
+      if (badge.textContent && badge.textContent.startsWith('C++')) {
+        if (status === 'loading') {
+          badge.textContent = typeof progress === 'number' ? `C++ · Loading Clang ${progress}%` : 'C++ · Loading Clang...';
+        } else if (status === 'ready') {
+          badge.textContent = 'C++ · Clang/LLD';
+        } else if (status === 'error') {
+          badge.textContent = 'C++ · WASM Error';
+        } else {
+          badge.textContent = 'C++';
+        }
+      }
+    });
+    if (status === 'loading' && window.CodeArenaIDE && typeof window.CodeArenaIDE.updateExecutionLabel === 'function') {
+      window.CodeArenaIDE.updateExecutionLabel(message || 'Loading Clang + LLD WASM...');
+    }
+    if (status === 'loading' && progress === 0 && typeof window.showToast === 'function') {
+      window.showToast(message || 'Loading Clang + LLD WASM (cached after first download)...');
+    }
+  }
+
+  function resetPersistentCppWorker() {
+    if (persistentCppWorker) {
+      try { persistentCppWorker.terminate(); } catch {}
+      persistentCppWorker = null;
+    }
+    cppRuntimeStatus = 'idle';
+    window.__caCppStatus = 'idle';
+  }
+
+  function getPersistentCppWorker() {
+    if (persistentCppWorker) return persistentCppWorker;
+    persistentCppWorker = new Worker('/cpp-worker.js');
+    persistentCppWorker.onmessage = (e) => {
+      const data = e.data || {};
+      if (data.type === 'cpp-status') {
+        broadcastCppStatus(data.status, data.message, data.progress);
+        return;
+      }
+      if (data.runId && cppPendingMap.has(data.runId)) {
+        const cb = cppPendingMap.get(data.runId);
+        cppPendingMap.delete(data.runId);
+        cb(data);
+      }
+    };
+    persistentCppWorker.onerror = (err) => {
+      const msg = (err && err.message) || 'Clang/LLD Worker crashed.';
+      broadcastCppStatus('error', msg);
+      for (const [id, cb] of cppPendingMap.entries()) {
+        cppPendingMap.delete(id);
+        cb({ ok: false, error: msg });
+      }
+      resetPersistentCppWorker();
+    };
+    return persistentCppWorker;
+  }
+
+  window.CodeArenaCppWarmup = function () {
+    if (typeof Worker === 'undefined') return Promise.resolve(false);
+    if (cppRuntimeStatus === 'ready') return Promise.resolve(true);
+    if (cppRuntimeStatus === 'loading') return Promise.resolve(false);
+    return new Promise((resolve) => {
+      const w = getPersistentCppWorker();
+      const runId = 'cppwarm_' + Date.now();
+      cppPendingMap.set(runId, (data) => resolve(Boolean(data && data.ok)));
+      w.postMessage({ runId, mode: 'cpp-warmup', language: 'cpp' });
+    });
+  };
+
+  window.CodeArenaCppLint = function (codeStr) {
+    if (typeof Worker === 'undefined' || cppRuntimeStatus !== 'ready') {
+      return Promise.resolve([]);
+    }
+    return new Promise((resolve) => {
+      const w = getPersistentCppWorker();
+      const runId = 'cpplint_' + Date.now() + '_' + Math.random().toString(36).slice(2, 5);
+      const timer = setTimeout(() => {
+        cppPendingMap.delete(runId);
+        resolve([]);
+      }, 4000);
+      cppPendingMap.set(runId, (data) => {
+        clearTimeout(timer);
+        resolve(Array.isArray(data?.diagnostics) ? data.diagnostics : []);
+      });
+      w.postMessage({ runId, mode: 'cpp-lint', language: 'cpp', codeStr: String(codeStr || '') });
+    });
+  };
+
+  window.CodeArenaCppComplete = function (codeStr, lineNumber, column) {
+    if (typeof Worker === 'undefined' || cppRuntimeStatus !== 'ready') {
+      return Promise.resolve([]);
+    }
+    return new Promise((resolve) => {
+      const w = getPersistentCppWorker();
+      const runId = 'cppcomp_' + Date.now() + '_' + Math.random().toString(36).slice(2, 5);
+      const timer = setTimeout(() => {
+        cppPendingMap.delete(runId);
+        resolve([]);
+      }, 2500);
+      cppPendingMap.set(runId, (data) => {
+        clearTimeout(timer);
+        resolve(Array.isArray(data?.items) ? data.items : []);
+      });
+      w.postMessage({ runId, mode: 'cpp-complete', language: 'cpp', codeStr: String(codeStr || ''), lineNumber, column });
     });
   };
 
@@ -976,10 +1196,14 @@
         if (res.counts) state.catalogCounts = res.counts;
 
       } else if (CURRENT_PAGE === 'cases') {
-        const res = await API.getPageCases({ limit: 20, offset: 0 });
+        const [res, inviteRes] = await Promise.all([
+          API.getPageCases({ limit: 20, offset: 0 }),
+          apiFetch('/api/cases/invites/received').catch(() => ({ cases: [], count: 0 })),
+        ]);
         applySessionBundle(res.session);
         caLazy.seed('cases', res);
         db.cases = caLazy.stores.cases.items;
+        db.invitedCases = Array.isArray(inviteRes?.cases) ? inviteRes.cases : [];
 
       } else if (CURRENT_PAGE === 'lessons-list') {
         const res = await API.getPageLessons({ limit: 20, offset: 0 });
@@ -1523,6 +1747,7 @@
 
   // Arena Run -> Real Multi-Language Isolated Web Worker Compiler & AST Stepper
   window.handleArenaRun = async function () {
+    if (window.CodeArenaIDE && window.CodeArenaIDE.isExecutionBusy && window.CodeArenaIDE.isExecutionBusy()) return;
     const c = getActiveCase();
     if (!c) return;
     const workerOut = await refreshArenaWorkerTrace('run');
@@ -1637,6 +1862,7 @@
 
   // Lesson Player Real Worker Compiler & Stepper
   window.runLessonSimulation = async function (options = {}) {
+    if (!options.silent && window.CodeArenaIDE && window.CodeArenaIDE.isExecutionBusy && window.CodeArenaIDE.isExecutionBusy()) return;
     const { silent = false, startAtFirstStep = false } = options || {};
     const exec = async () => {
       const mod = getActiveModule();
@@ -1710,6 +1936,7 @@
 
   // Arena Submit -> Production Real Worker Grading + Supabase Persistence
   window.handleArenaSubmit = async function () {
+    if (window.CodeArenaIDE && window.CodeArenaIDE.isExecutionBusy && window.CodeArenaIDE.isExecutionBusy()) return;
     const c = getActiveCase();
     if (!c) return;
     const lang = state.arenaMode === 'party' ? db.party.language || 'javascript' : getCaseActiveLanguage(c);

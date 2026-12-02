@@ -159,11 +159,59 @@
   };
   global.CodeArenaLoader = CodeArenaLoader;
 
+  // Network Optimization: In-flight GET coalescing + Short-TTL SWR response cache
+  const inFlightGetPromises = new Map();
+  const swrGetCache = new Map(); // path -> { ts, data }
+  const SWR_FRESH_MS = 15_000;
+  const SWR_STALE_MS = 45_000;
+
+  function isCacheableGetPath(path) {
+    return (
+      typeof path === 'string' &&
+      (path.startsWith('/api/v1/pages/') ||
+        path.startsWith('/api/v1/cases') ||
+        path.startsWith('/api/v1/lessons') ||
+        path.startsWith('/api/v1/stats/') ||
+        path.startsWith('/api/v1/bootstrap')) &&
+      !path.includes('/stream')
+    );
+  }
+
+  function invalidateSwrCache() {
+    swrGetCache.clear();
+  }
+
   async function request(path, options = {}) {
     const method = String(options.method || 'GET').toUpperCase();
     const isMutation = method !== 'GET' && method !== 'HEAD';
     const isSilent = Boolean(options.silent) || (method === 'PUT' && path.includes('/draft'));
     const dedupeKey = isMutation ? `${method}:${path}` : null;
+
+    if (isMutation) {
+      invalidateSwrCache();
+    }
+
+    // 1. Short-TTL SWR cache for read-heavy GET endpoints (unless caller passes noCache: true)
+    if (method === 'GET' && !options.noCache && isCacheableGetPath(path)) {
+      const cached = swrGetCache.get(path);
+      if (cached) {
+        const age = Date.now() - cached.ts;
+        if (age < SWR_FRESH_MS) {
+          return cached.data;
+        }
+        if (age < SWR_STALE_MS) {
+          // Stale-while-revalidate: return cached data immediately & refresh silently in background
+          if (!inFlightGetPromises.has(path)) {
+            request(path, { ...options, noCache: true, silent: true }).catch(() => {});
+          }
+          return cached.data;
+        }
+      }
+      // 2. Coalesce concurrent identical GET requests into a single network call
+      if (inFlightGetPromises.has(path)) {
+        return inFlightGetPromises.get(path);
+      }
+    }
 
     if (dedupeKey && inFlightKeys.has(dedupeKey)) {
       const dupErr = new Error('Request already in progress');
@@ -182,45 +230,57 @@
       syncLoaderUi();
     }
 
-    try {
-      const csrfMatch = typeof document !== 'undefined' ? document.cookie.match(/(?:^|;\s*)ca_csrf=([^;]+)/) : null;
-      const csrfToken = csrfMatch ? decodeURIComponent(csrfMatch[1]) : '';
-      const res = await fetch(path, {
-        credentials: 'include',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'XMLHttpRequest',
-          ...(csrfToken ? { 'X-CSRF-Token': csrfToken } : {}),
-          ...(options.headers || {}),
-        },
-        ...options,
-      });
-
-      const text = await res.text();
-      let data = {};
+    const runFetch = (async () => {
       try {
-        data = text ? JSON.parse(text) : {};
-      } catch {
-        data = { error: text };
-      }
+        const csrfMatch = typeof document !== 'undefined' ? document.cookie.match(/(?:^|;\s*)ca_csrf=([^;]+)/) : null;
+        const csrfToken = csrfMatch ? decodeURIComponent(csrfMatch[1]) : '';
+        const res = await fetch(path, {
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+            ...(csrfToken ? { 'X-CSRF-Token': csrfToken } : {}),
+            ...(options.headers || {}),
+          },
+          ...options,
+        });
 
-      if (!res.ok) {
-        const err = new Error(data.error || `HTTP ${res.status}`);
-        err.status = res.status;
-        err.payload = data;
-        throw err;
+        const text = await res.text();
+        let data = {};
+        try {
+          data = text ? JSON.parse(text) : {};
+        } catch {
+          data = { error: text };
+        }
+
+        if (!res.ok) {
+          const err = new Error(data.error || `HTTP ${res.status}`);
+          err.status = res.status;
+          err.payload = data;
+          throw err;
+        }
+
+        if (method === 'GET' && isCacheableGetPath(path)) {
+          swrGetCache.set(path, { ts: Date.now(), data });
+        }
+        return data;
+      } finally {
+        if (method === 'GET') inFlightGetPromises.delete(path);
+        if (dedupeKey) inFlightKeys.delete(dedupeKey);
+        if (!isSilent) {
+          activeCount = Math.max(0, activeCount - 1);
+          const idx = activeLabels.lastIndexOf(label);
+          if (idx >= 0) activeLabels.splice(idx, 1);
+          syncLoaderUi();
+        }
+        unlockBtn();
       }
-      return data;
-    } finally {
-      if (dedupeKey) inFlightKeys.delete(dedupeKey);
-      if (!isSilent) {
-        activeCount = Math.max(0, activeCount - 1);
-        const idx = activeLabels.lastIndexOf(label);
-        if (idx >= 0) activeLabels.splice(idx, 1);
-        syncLoaderUi();
-      }
-      unlockBtn();
+    })();
+
+    if (method === 'GET' && isCacheableGetPath(path)) {
+      inFlightGetPromises.set(path, runFetch);
     }
+    return runFetch;
   }
 
   // Short-TTL sessionStorage cache for read-heavy catalog endpoints (cases, lessons)

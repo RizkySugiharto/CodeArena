@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { basename, dirname, join } from 'node:path';
 import { Hono } from 'hono';
 import { compress } from 'hono/compress';
+import { etag } from 'hono/etag';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { getAuth } from './auth.js';
 import {
@@ -103,6 +104,22 @@ export function createApp() {
 
   // Attach authenticated user session to all /api/v1/* routes
   app.use('/api/v1/*', attachSession);
+
+  // ETag (304 Not Modified) & private SWR Cache-Control on GET /api/v1/* (skip SSE streams)
+  const etagMiddleware = etag({ weak: true });
+  app.use('/api/v1/*', async (c, next) => {
+    if (c.req.method !== 'GET' || c.req.path.endsWith('/stream')) {
+      return next();
+    }
+    await etagMiddleware(c, next);
+    const p = c.req.path;
+    if (
+      !c.res.headers.has('Cache-Control') &&
+      (p.startsWith('/api/v1/cases') || p.startsWith('/api/v1/lessons') || p.startsWith('/api/v1/pages'))
+    ) {
+      c.header('Cache-Control', 'private, max-age=15, stale-while-revalidate=60');
+    }
+  });
 
   // Mount /api/v1/* REST & SSE routes
   app.route('/api/v1/bootstrap', bootstrapRoutes);

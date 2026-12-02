@@ -573,6 +573,45 @@ html:not(.dark) .ca-setting-row select {
   border: 1px solid rgba(148, 163, 184, 0.2);
 }
 
+/* Inline IDE Execution Loading Bar (all languages: JS, TS, Python, C++) */
+.ca-ide-exec-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  background: rgba(15, 23, 42, 0.96);
+  border-bottom: 1px solid rgba(56, 189, 248, 0.35);
+  color: #38bdf8;
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+html:not(.dark) .ca-ide-exec-bar {
+  background: #e0f2fe;
+  color: #0369a1;
+  border-bottom-color: rgba(2, 132, 199, 0.3);
+}
+
+.ca-ide-exec-bar-track {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2.5px;
+  background: rgba(56, 189, 248, 0.16);
+  overflow: hidden;
+}
+
+.ca-ide-exec-bar-fill {
+  width: 45%;
+  height: 100%;
+  background: linear-gradient(90deg, transparent, #38bdf8, #34d399, transparent);
+  animation: ca-indeterminate 1.05s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
 @media (max-width: 767px) {
   .monaco-editor .suggest-widget {
     max-width: calc(100vw - 24px) !important;

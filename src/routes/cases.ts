@@ -313,6 +313,34 @@ casesRoutes.get('/invites/mine', requireAuth, async (c) => {
   });
 });
 
+casesRoutes.get('/invites/received', requireAuth, async (c) => {
+  const user = c.get('user')!;
+  const db = getDb();
+  const rows = await db
+    .select({
+      caseRow: schema.cases,
+      inviteId: schema.caseInvites.id,
+      inviteStatus: schema.caseInvites.status,
+      inviteRole: schema.caseInvites.role,
+      invitedAt: schema.caseInvites.createdAt,
+    })
+    .from(schema.caseInvites)
+    .innerJoin(schema.cases, eq(schema.caseInvites.caseId, schema.cases.id))
+    .where(eq(schema.caseInvites.inviteeHandle, user.handle))
+    .orderBy(desc(schema.caseInvites.createdAt))
+    .limit(50);
+
+  const cases = rows.map((r) => ({
+    ...toCaseDto(r.caseRow),
+    inviteId: r.inviteId,
+    inviteStatus: r.inviteStatus,
+    inviteRole: r.inviteRole,
+    invitedAt: r.invitedAt,
+  }));
+
+  return c.json({ cases, count: cases.length });
+});
+
 casesRoutes.post('/validate-tests', zValidator('json', validateTestsSchema), async (c) => {
   const body = c.req.valid('json');
   const limits = normalizeSuiteLimits(body.suiteTimeLimits);
