@@ -833,6 +833,9 @@
       ideAcFilter: '',
       ideAcItems: [],
       ideExpandedModal: false,
+      shareTraceModal: null,
+      shareTraceLoading: false,
+      sharedTraceRefreshing: false,
 
       activeTraceId: 'tr_9f2a',
       traceStep: 0,
@@ -5332,6 +5335,11 @@
       state.aiModalOpen = false;
       renderModal();
 
+      // Auto-sync active shared trace session if one exists for this case (otherwise no-op)
+      if (typeof getSavedCaseTraceId === 'function' && getSavedCaseTraceId(c.id) && typeof saveCurrentSharedTrace === 'function') {
+        saveCurrentSharedTrace();
+      }
+
       if (state.arenaMode === 'party') {
         stopPartyMatchCountdown();
         const matchRes = buildPartyMatchResult('WIN', c, results, totalMs);
@@ -5381,6 +5389,37 @@
       navigate('case-results');
     }
 
+    function handleCrimeScenePointerDrop(payload) {
+      if (state.arenaMode === 'party') {
+        showToast('Crime Scene drag-to-patch is disabled in competitive Party matches');
+        return;
+      }
+      const c = getActiveCase();
+      if (!c) return;
+      const snap = (state.arenaTrace && state.arenaTrace[state.arenaStep]) || {};
+      const lang = getCaseActiveLanguage(c);
+      if (window.CodeArenaPointerPatcher) {
+        const res = window.CodeArenaPointerPatcher.patchPointerAssignment({
+          code: c.draftCode,
+          language: lang,
+          snapshot: snap,
+          fromNodeId: payload.fromNodeId,
+          field: payload.field,
+          toNodeId: payload.toNodeId,
+          caseObj: c,
+        });
+        if (!res.patched) {
+          showToast(res.note);
+          return;
+        }
+        commitIdeCode(res.code, res.code.length, res.code.length, true);
+        handleArenaRun();
+        showToast(`Crime Scene Patch: ${res.note} (Ctrl+Z to undo)`);
+        return;
+      }
+      handleArenaCanvasPatch();
+    }
+
     function handleArenaCanvasPatch() {
       if (state.arenaMode === 'party') {
         showToast('Crime Scene drag-to-patch is disabled in competitive Party matches');
@@ -5393,28 +5432,101 @@
       showToast('Crime Scene Patch Applied -> Pointer unlinked cleanly ✓');
     }
 
+    function getSavedCaseTraceId(caseId) {
+      if (!caseId) return null;
+      try {
+        return localStorage.getItem(`ca_case_trace_${caseId}`) || null;
+      } catch {
+        return null;
+      }
+    }
+
+    function setSavedCaseTraceId(caseId, traceId) {
+      if (!caseId) return;
+      try {
+        if (traceId) localStorage.setItem(`ca_case_trace_${caseId}`, traceId);
+        else localStorage.removeItem(`ca_case_trace_${caseId}`);
+      } catch {}
+    }
+
     function shareCurrentArenaTrace() {
       const c = getActiveCase();
       if (!c) return;
-      const trId = 'tr_' + Math.random().toString(36).slice(2, 6);
+      const lang = getCaseActiveLanguage(c);
+      const meta = getLangMeta(lang);
       const snap = state.arenaTrace[state.arenaStep] || { isLeaked: false };
+      const fileName = `${c.slug || 'solution'}.${meta.ext}`;
+      let trId = getSavedCaseTraceId(c.id);
+      if (!trId) {
+        trId = 'tr_' + Math.random().toString(36).slice(2, 8);
+        setSavedCaseTraceId(c.id, trId);
+        db.sharedTraces[trId] = {
+          id: trId,
+          author: (db.session && db.session.user && db.session.user.handle) || '@guest',
+          language: meta.label,
+          when: 'Just now',
+          fileName,
+          caseId: c.id,
+          step: state.arenaStep,
+          maxSteps: Math.max(1, state.arenaTrace.length),
+          code: c.draftCode,
+          isLeaked: !!snap.isLeaked
+        };
+        saveDB();
+      }
+      state.activeTraceId = trId;
+      state.traceStep = state.arenaStep;
+      const url = `${window.location.origin}/trace/${encodeURIComponent(trId)}`;
+      copyTextToClipboard(url, `Trace link copied: /trace/${trId} ✓`);
+      const existing = db.sharedTraces[trId];
+      state.shareTraceModal = {
+        id: trId,
+        url,
+        fileName: (existing && existing.fileName) || fileName,
+        caseTitle: c.title,
+        language: (existing && existing.language) || meta.label,
+        step: ((existing && typeof existing.step === 'number' ? existing.step : state.arenaStep)) + 1,
+        maxSteps: Math.max(1, (existing && existing.maxSteps) || state.arenaTrace.length),
+        isLeaked: existing ? !!existing.isLeaked : !!snap.isLeaked,
+      };
+      renderModal();
+    }
+
+    function saveCurrentSharedTrace() {
+      const c = getActiveCase();
+      if (!c) return false;
+      const trId = getSavedCaseTraceId(c.id);
+      if (!trId) return false;
+      const lang = getCaseActiveLanguage(c);
+      const meta = getLangMeta(lang);
+      const snap = state.arenaTrace[state.arenaStep] || { isLeaked: false };
+      const fileName = `${c.slug || 'solution'}.${meta.ext}`;
       db.sharedTraces[trId] = {
         id: trId,
-        author: db.session.user.handle,
-        language: 'JavaScript',
+        author: (db.session && db.session.user && db.session.user.handle) || '@guest',
+        language: meta.label,
         when: 'Just now',
-        fileName: `${c.slug || 'solution'}.js`,
+        fileName,
         caseId: c.id,
         step: state.arenaStep,
         maxSteps: Math.max(1, state.arenaTrace.length),
         code: c.draftCode,
         isLeaked: !!snap.isLeaked
       };
-      state.activeTraceId = trId;
-      state.traceStep = state.arenaStep;
       saveDB();
-      showToast(`Shared trace snapshot /trace/${trId} ✓`);
-      navigate('shared-trace');
+      if (state.shareTraceModal && state.shareTraceModal.id === trId) {
+        state.shareTraceModal = {
+          ...state.shareTraceModal,
+          fileName,
+          language: meta.label,
+          step: state.arenaStep + 1,
+          maxSteps: Math.max(1, state.arenaTrace.length),
+          isLeaked: !!snap.isLeaked,
+        };
+        renderModal();
+      }
+      showToast(`Saved latest changes to shared trace /trace/${trId} ✓`);
+      return true;
     }
 
     function returnToCaseResults() {
@@ -5491,6 +5603,16 @@
               <span class="inline-flex items-center gap-1 px-2 py-1 rounded border font-mono text-[11px] ${getLangMeta(isPartyMode ? (db.party.language || 'javascript') : getCaseActiveLanguage(c)).color}">
                 <span>${getLangMeta(isPartyMode ? (db.party.language || 'javascript') : getCaseActiveLanguage(c)).label}</span>
               </span>
+              <button
+                type="button"
+                onclick="shareCurrentArenaTrace()"
+                ${state.shareTraceLoading ? 'disabled' : ''}
+                title="Share Trace Session Link"
+                aria-label="Share Trace Session Link"
+                class="w-8 h-8 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-cyan-stack hover:border-cyan-stack inline-flex items-center justify-center transition-colors disabled:opacity-60"
+              >
+                <span class="material-symbols-outlined text-title-md ${state.shareTraceLoading ? 'animate-spin' : ''}" aria-hidden="true">${state.shareTraceLoading ? 'progress_activity' : 'share'}</span>
+              </button>
               <button type="button" onclick="handleArenaRun()" class="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-label-sm font-label hover:border-indigo-signal">
                 <span class="material-symbols-outlined text-label-sm" aria-hidden="true">play_arrow</span>
                 <span>Run</span>
@@ -5976,7 +6098,7 @@
                     ${window.CodeArenaVisualizer ? window.CodeArenaVisualizer.renderHeapSvg(snap, { zoom: state.arenaZoom, isPartyMode, fixed, allowPatch: !isPartyMode && c.crimeScene }) : ''}
 
                     <div class="flex items-center justify-between text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                      <span>${isPartyMode ? 'Crime Scene helper disabled in Party Mode · Patch via code editor' : c.crimeScene ? 'Click NULL to apply surgical pointer patch' : 'Live Heap Reachability & Pointer Topology'}</span>
+                      <span>${isPartyMode ? 'Crime Scene helper disabled in Party Mode · Patch via code editor' : c.crimeScene ? 'Crime Scene Active · Drag any pointer arrow handle to NULL (unlink) or another node (rewire)' : 'Live Heap Reachability & Pointer Topology'}</span>
                       <div class="flex items-center gap-gutter-xs">
                         <button type="button" aria-label="Zoom out" onclick="state.arenaZoom=Math.max(80, state.arenaZoom-10); renderApp();" class="w-7 h-7 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline inline-flex items-center justify-center">-</button>
                         <button type="button" aria-label="Zoom in" onclick="state.arenaZoom=Math.min(120, state.arenaZoom+10); renderApp();" class="w-7 h-7 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline inline-flex items-center justify-center">+</button>
@@ -6486,7 +6608,17 @@
             </div>
 
             <div class="flex items-center gap-gutter-sm">
-              <button type="button" onclick="copyTextToClipboard('https://codearena.app/trace/${tr.id}', 'Copied Permalink: codearena.app/trace/${tr.id} ✓')" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-label-sm">
+              <button
+                type="button"
+                onclick="refreshSharedTrace()"
+                ${state.sharedTraceRefreshing ? 'disabled' : ''}
+                title="Refresh trace session data"
+                aria-label="Refresh trace session data"
+                class="w-8 h-8 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-cyan-stack hover:border-cyan-stack inline-flex items-center justify-center transition-colors disabled:opacity-60"
+              >
+                <span class="material-symbols-outlined text-title-md ${state.sharedTraceRefreshing ? 'animate-spin' : ''}" aria-hidden="true">refresh</span>
+              </button>
+              <button type="button" onclick="copyTextToClipboard(window.location.origin + '/trace/${tr.id}', 'Copied Permalink: /trace/${tr.id} ✓')" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-label-sm">
                 <span class="material-symbols-outlined text-label-sm" aria-hidden="true">link</span>
                 <span>Copy Permalink</span>
               </button>
@@ -6532,6 +6664,14 @@
             </section>
 
             <section aria-label="Shared Memory State" class="lg:col-span-7 bg-light-surface dark:bg-dark-surface p-gutter-lg flex flex-col gap-gutter-md">
+              <div class="rounded bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-md flex flex-col gap-gutter-sm">
+                <div class="flex items-center justify-between">
+                  <span class="font-mono text-mono-sm text-emerald-heap">VARIABLE DEBUGGER · STEP ${stepIdx + 1}/${totalSteps} · LINE ${snap.line}</span>
+                  <span class="font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">${(snap.variables || []).length} live vars</span>
+                </div>
+                ${window.CodeArenaVisualizer ? window.CodeArenaVisualizer.renderVariableDebugger(snap) : ''}
+              </div>
+
               <div class="rounded bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-md flex flex-col gap-gutter-sm">
                 <div class="flex items-center justify-between">
                   <span class="font-mono text-mono-sm text-cyan-stack">CALL STACK (${snap.callStack.length} ${snap.callStack.length === 1 ? 'FRAME' : 'FRAMES'})</span>
@@ -10043,6 +10183,85 @@
     function renderModalContent() {
       const root = document.getElementById('modal-root');
       if (!root) return;
+
+      // -1.5. Share Trace Session Modal
+      if (state.shareTraceModal) {
+        const stm = state.shareTraceModal;
+        root.innerHTML = `
+          <div class="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4" onclick="if(event.target===this){ state.shareTraceModal=null; renderModal(); }">
+            <div class="w-full max-w-lg rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-cyan-stack shadow-2xl overflow-hidden">
+              <div class="px-gutter-lg py-gutter-md border-b border-light-outline dark:border-dark-outline bg-light-surface-container-low dark:bg-dark-surface-container-low flex items-center justify-between gap-3">
+                <div class="flex items-center gap-2 min-w-0">
+                  <span class="material-symbols-outlined text-title-md text-cyan-stack" aria-hidden="true">share</span>
+                  <h2 class="font-title text-title-md truncate">Share Trace Session</h2>
+                </div>
+                <button type="button" aria-label="Close modal" onclick="state.shareTraceModal=null; renderModal();" class="p-1 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high">
+                  <span class="material-symbols-outlined text-title-md">close</span>
+                </button>
+              </div>
+              <div class="p-gutter-lg flex flex-col gap-gutter-md">
+                <div class="flex flex-wrap items-center gap-2 font-mono text-mono-sm">
+                  <span class="px-2 py-0.5 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high text-cyan-stack">${escapeHtml(stm.fileName || 'solution.js')}</span>
+                  <span class="px-2 py-0.5 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high text-emerald-heap">Step ${stm.step}/${stm.maxSteps}</span>
+                  <span class="px-2 py-0.5 rounded ${stm.isLeaked ? 'bg-light-error-container dark:bg-dark-error-container text-crimson-leak' : 'bg-emerald-heap/15 text-emerald-heap'}">${stm.isLeaked ? 'Leak Captured' : '0 Leaks'}</span>
+                </div>
+                <p class="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Anyone with this permalink can inspect your exact code, call stack, variables, and heap graph at Step ${stm.step}.
+                </p>
+                <div class="rounded bg-light-surface-container-low dark:bg-dark-surface-container-low border border-cyan-stack/40 px-3 py-2 flex items-start gap-2 text-xs text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  <span class="material-symbols-outlined text-title-sm text-cyan-stack shrink-0 mt-0.5" aria-hidden="true">tips_and_updates</span>
+                  <span>
+                    <strong class="text-light-on-surface dark:text-dark-on-surface">Tip:</strong> This case reuses one shared trace session. Press
+                    <kbd class="px-1.5 py-0.5 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-[11px] text-cyan-stack">Ctrl+S</kbd>
+                    anytime in the Arena to save your latest code &amp; step changes into this link.
+                  </span>
+                </div>
+                <div class="flex items-center gap-2">
+                  <input
+                    id="share-trace-url-input"
+                    type="text"
+                    readonly
+                    value="${escapeHtml(stm.url)}"
+                    onclick="this.select()"
+                    class="flex-1 rounded px-3 py-2 bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline font-mono text-mono-sm text-light-on-surface dark:text-dark-on-surface"
+                  />
+                  <button
+                    type="button"
+                    onclick="copyTextToClipboard('${escapeHtml(stm.url)}', 'Trace link copied ✓')"
+                    class="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline hover:border-cyan-stack font-label text-label-sm shrink-0"
+                  >
+                    <span class="material-symbols-outlined text-label-sm" aria-hidden="true">content_copy</span>
+                    <span>Copy</span>
+                  </button>
+                </div>
+                <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-light-outline-variant dark:border-dark-outline-variant">
+                  <button
+                    type="button"
+                    onclick="saveCurrentSharedTrace()"
+                    class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-cyan-stack/60 text-cyan-stack hover:border-cyan-stack font-label text-label-sm"
+                  >
+                    <span class="material-symbols-outlined text-label-sm" aria-hidden="true">sync</span>
+                    <span>Sync Now (Ctrl+S)</span>
+                  </button>
+                  <div class="flex items-center gap-2">
+                    <button type="button" onclick="state.shareTraceModal=null; renderModal();" class="px-3 py-1.5 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-label-sm">Close</button>
+                    <a
+                      href="${escapeHtml(stm.url)}"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm hover:opacity-90"
+                    >
+                      <span class="material-symbols-outlined text-label-sm" aria-hidden="true">open_in_new</span>
+                      <span>Open Trace Page</span>
+                    </a>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        `;
+        return;
+      }
 
       // -1. Creator Studio Modals (Case Detail Preview, Case Delete, Lesson Detail Preview, Lesson Delete)
       if (state.studioModal) {

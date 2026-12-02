@@ -478,6 +478,8 @@
       request(`/api/v1/traces/${encodeURIComponent(id)}`, { method: 'GET' }),
     createTrace: (payload) =>
       request('/api/v1/traces', { method: 'POST', body: JSON.stringify(payload) }),
+    updateTrace: (id, payload) =>
+      request(`/api/v1/traces/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(payload) }),
 
     // Notifications
     listNotifications: () => request('/api/v1/notifications', { method: 'GET' }),

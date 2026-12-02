@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseEnv } from '../src/env.js';
 import { partyBus } from '../src/realtime/partyBus.js';
@@ -14,6 +14,7 @@ import { createApp, PAGE_ROUTES } from '../src/app.js';
 import { ALL_SEED_CASES, ALL_SEED_LESSONS } from '../src/db/seed.js';
 import { buildSeedTestGeneratorCode, suiteLimitsForDifficulty } from '../src/db/seeds/test-generators.js';
 import { validateAndCompileCaseTests, validateTestGenerator } from '../src/lib/testkit.js';
+import { patchPointerAssignment } from '../src/lib/pointerPatcher.js';
 import { paginatedEnvelope } from '../src/lib/http.js';
 import { verifyCsrfRequest } from '../src/middleware/security.js';
 import { createRequire } from 'node:module';
@@ -390,4 +391,211 @@ test('paginatedEnvelope computes hasMore & nextOffset accurately and partyBus ca
   assert.equal(received.length, 1);
   assert.equal(received[0].excludeUserId, 'usr_sender');
   assert.deepEqual(received[0].data, { id: 'pm_1', ready: true });
+});
+
+test('Crime Scene pointerPatcher performs surgical JS/Python/C++ unlink, node-to-node rewire, cycle break, and idempotency', () => {
+  const listSnap = {
+    stepIndex: 4,
+    line: 5,
+    callStack: [
+      {
+        fnName: 'removeTail()',
+        line: 5,
+        typedLocals: {
+          head: { value: 'ListNode @ 0x1000', type: 'ListNode', refId: '0x1000' },
+          curr: { value: 'ListNode @ 0x1040', type: 'ListNode', refId: '0x1040' },
+        },
+      },
+    ],
+    edges: [
+      { fromId: '0x1000', field: 'next', toId: '0x1040', kind: 'pointer' },
+      { fromId: '0x1040', field: 'next', toId: '0x1080', kind: 'leaked' },
+    ],
+  };
+
+  // 1. JS drag-to-NULL unlink
+  const jsCode = [
+    'function removeTail(head) {',
+    '  if (!head || !head.next) return null;',
+    '  let curr = head;',
+    '  while (curr.next && curr.next.next) curr = curr.next;',
+    '  return head;',
+    '}',
+  ].join('\n');
+  const jsRes = patchPointerAssignment({
+    code: jsCode,
+    language: 'javascript',
+    snapshot: listSnap,
+    fromNodeId: '0x1040',
+    field: 'next',
+    toNodeId: 'NULL',
+  });
+  assert.equal(jsRes.patched, true);
+  assert.equal(jsRes.statement, 'curr.next = null;');
+  assert.ok(jsRes.code.includes('  curr.next = null;\n  return head;'));
+
+  // Idempotency
+  const jsAgain = patchPointerAssignment({
+    code: jsRes.code,
+    language: 'javascript',
+    snapshot: listSnap,
+    fromNodeId: '0x1040',
+    field: 'next',
+    toNodeId: 'NULL',
+  });
+  assert.equal(jsAgain.patched, false);
+
+  // 2. Python drag-to-NULL unlink
+  const pyCode = [
+    'def remove_tail(head):',
+    '    curr = head',
+    '    while curr.next and curr.next.next:',
+    '        curr = curr.next',
+    '    return head',
+  ].join('\n');
+  const pyRes = patchPointerAssignment({
+    code: pyCode,
+    language: 'python',
+    snapshot: listSnap,
+    fromNodeId: '0x1040',
+    field: 'next',
+    toNodeId: 'NULL',
+  });
+  assert.equal(pyRes.patched, true);
+  assert.equal(pyRes.statement, 'curr.next = None');
+  assert.ok(pyRes.code.includes('    curr.next = None\n    return head'));
+
+  // 3. C++ drag-to-NULL unlink
+  const cppCode = [
+    'ListNode* removeTail(ListNode* head) {',
+    '  ListNode* curr = head;',
+    '  while (curr->next && curr->next->next) curr = curr->next;',
+    '  return head;',
+    '}',
+  ].join('\n');
+  const cppRes = patchPointerAssignment({
+    code: cppCode,
+    language: 'cpp',
+    snapshot: listSnap,
+    fromNodeId: '0x1040',
+    field: 'next',
+    toNodeId: 'NULL',
+  });
+  assert.equal(cppRes.patched, true);
+  assert.equal(cppRes.statement, 'curr->next = nullptr;');
+
+  // 4. Node-to-Node rewire (head.next -> 0x1080 resolves via BFS to curr.next)
+  const rewireRes = patchPointerAssignment({
+    code: jsCode,
+    language: 'javascript',
+    snapshot: listSnap,
+    fromNodeId: '0x1000',
+    field: 'next',
+    toNodeId: '0x1080',
+  });
+  assert.equal(rewireRes.patched, true);
+  assert.equal(rewireRes.statement, 'head.next = curr.next;');
+
+  // 5. Cycle break inserts before `break`
+  const cycleSnap = {
+    stepIndex: 3,
+    line: 5,
+    callStack: [
+      {
+        fnName: 'breakCycle()',
+        line: 5,
+        typedLocals: {
+          fast: { value: 'ListNode @ 0x1040', type: 'ListNode', refId: '0x1040' },
+        },
+      },
+    ],
+    edges: [{ fromId: '0x1040', field: 'next', toId: '0x1000', kind: 'cycle' }],
+  };
+  const cycleCode = [
+    'function breakCycle(head) {',
+    '  let slow = head, fast = head;',
+    '  while (fast && fast.next) {',
+    '    if (slow === fast) {',
+    '      break;',
+    '    }',
+    '  }',
+    '  return head;',
+    '}',
+  ].join('\n');
+  const cycleRes = patchPointerAssignment({
+    code: cycleCode,
+    language: 'javascript',
+    snapshot: cycleSnap,
+    fromNodeId: '0x1040',
+    field: 'next',
+    toNodeId: 'NULL',
+    caseObj: { id: 'case_cyclic_trap' },
+  });
+  assert.equal(cycleRes.patched, true);
+  assert.ok(cycleRes.code.includes('      fast.next = null;\n      break;'));
+});
+
+test('Visualizer worker preserves outer scope variables inside nested blocks even with TDZ let/const declarations', () => {
+  const workerSrc = readFileSync(join(process.cwd(), 'public', 'worker.js'), 'utf8');
+  const posted: Array<Record<string, unknown>> = [];
+  const fakeSelf: Record<string, unknown> = {
+    importScripts: undefined,
+    postMessage: (msg: Record<string, unknown>) => posted.push(msg),
+    onmessage: null,
+  };
+  new Function('self', workerSrc)(fakeSelf);
+  const onmessage = fakeSelf.onmessage as (e: { data: Record<string, unknown> }) => void;
+  assert.equal(typeof onmessage, 'function');
+
+  const nestedCode = [
+    'function sumEvens(nums) {',
+    '  let total = 0;',
+    '  for (let i = 0; i < nums.length; i++) {',
+    '    const val = nums[i];',
+    '    if (val % 2 === 0) {',
+    '      const doubled = val * 2;',
+    '      total += doubled;',
+    '    }',
+    '  }',
+    '  return total;',
+    '}',
+  ].join('\n');
+
+  onmessage({
+    data: {
+      runId: 1,
+      mode: 'trace',
+      language: 'javascript',
+      caseObj: { id: 'test_nested_scopes', tests: [{ id: 't1', args: [[2, 3, 4]], paramNames: ['nums'] }] },
+      codeStr: nestedCode,
+      vizInput: { args: [[2, 3, 4]], paramNames: ['nums'] },
+    },
+  });
+
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].ok, true, `Worker trace failed: ${String(posted[0].error || '')}`);
+  const trace = posted[0].trace as Array<{
+    line: number;
+    variables: Array<{ name: string; scope?: string; value: string }>;
+  }>;
+  assert.ok(trace.length > 5);
+
+  // Inside `if (val % 2 === 0)` on `const doubled = val * 2;` (Line 6, where `doubled` is in TDZ!),
+  // outer variables `nums`, `total`, `i`, `val` MUST all still be captured with scope='outer'!
+  const line6Step = trace.find((s) => s.line === 6);
+  assert.ok(line6Step, 'Expected trace step on line 6 inside nested if block');
+  const line6Names = new Map(line6Step.variables.map((v) => [v.name, v]));
+  assert.ok(line6Names.has('nums'), 'outer param `nums` should be detected inside nested if block');
+  assert.ok(line6Names.has('total'), 'outer var `total` should be detected inside nested if block');
+  assert.ok(line6Names.has('i'), 'outer loop var `i` should be detected inside nested if block');
+  assert.ok(line6Names.has('val'), 'outer block var `val` should be detected inside nested if block');
+  assert.equal(line6Names.get('total')?.scope, 'outer');
+
+  // On Line 7 (`total += doubled;`), `doubled` is now initialized as `local`, while `total` stays `outer`
+  const line7Step = trace.find((s) => s.line === 7);
+  assert.ok(line7Step, 'Expected trace step on line 7 inside nested if block');
+  const line7Names = new Map(line7Step.variables.map((v) => [v.name, v]));
+  assert.equal(line7Names.get('doubled')?.scope, 'local');
+  assert.equal(line7Names.get('doubled')?.value, '4');
+  assert.equal(line7Names.get('total')?.scope, 'outer');
 });

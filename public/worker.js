@@ -140,8 +140,10 @@ class HeapTracker {
       const localsFormatted = {};
       const localsFlat = {};
       const entries = Object.entries(frame.locals || {});
+      const localScopes = frame.localScopes || {};
       for (const [k, v] of entries) {
         const meta = this.formatPrimitive(v);
+        meta.scope = localScopes[k] || 'local';
         localsFormatted[k] = meta;
         localsFlat[k] = meta.refId ? meta.refId : meta.value;
         if (meta.refId && v && typeof v === 'object') {
@@ -155,6 +157,7 @@ class HeapTracker {
         line: frame.line || 1,
         locals: localsFlat,
         typedLocals: localsFormatted,
+        localScopes,
         mutated: frame.mutated || null,
       };
     });
@@ -362,12 +365,14 @@ function formatShortVal(val, tracker) {
   return addr ? `${tracker.inferKind(val)}@${addr}` : '{...}';
 }
 
-function captureRuntimeVariables(topFrameLocals, tracker, prevSnapshots, runtimeShapesMap) {
+function captureRuntimeVariables(topFrameLocals, tracker, prevSnapshots, runtimeShapesMap, localScopes = null) {
   const vars = [];
   const nextSnapshots = {};
+  const scopeOrder = { local: 0, outer: 1, closure: 2 };
 
   for (const [name, raw] of Object.entries(topFrameLocals || {})) {
     const prev = prevSnapshots ? prevSnapshots[name] : null;
+    const varScope = (localScopes && localScopes[name]) || 'local';
 
     // Record real runtime object shape for IntelliSense introspection
     if (raw !== null && raw !== undefined) {
@@ -397,6 +402,7 @@ function captureRuntimeVariables(topFrameLocals, tracker, prevSnapshots, runtime
       nextSnapshots[name] = { signature: display, display };
       vars.push({
         name,
+        scope: varScope,
         kind: 'primitive',
         type: raw === null ? 'null' : typeof raw,
         value: display,
@@ -432,6 +438,7 @@ function captureRuntimeVariables(topFrameLocals, tracker, prevSnapshots, runtime
         nextSnapshots[name] = { signature: sig, display: `Matrix(${raw.length}×${raw[0] ? raw[0].length : 0})`, cellMap };
         vars.push({
           name,
+          scope: varScope,
           kind: 'matrix',
           type: `Array<Array>(${raw.length}×${raw[0] ? raw[0].length : 0})`,
           value: `Matrix(${raw.length}×${raw[0] ? raw[0].length : 0})`,
@@ -461,6 +468,7 @@ function captureRuntimeVariables(topFrameLocals, tracker, prevSnapshots, runtime
         nextSnapshots[name] = { signature: sig, display: `[${items.slice(0, 6).map((it) => it.value).join(', ')}${raw.length > 6 ? ', ...' : ''}]`, cellMap };
         vars.push({
           name,
+          scope: varScope,
           kind: 'array',
           type: `Array(${raw.length})`,
           value: nextSnapshots[name].display,
@@ -498,6 +506,7 @@ function captureRuntimeVariables(topFrameLocals, tracker, prevSnapshots, runtime
       nextSnapshots[name] = { signature: sig, display: `Map(${raw.size})`, entryMap };
       vars.push({
         name,
+        scope: varScope,
         kind: 'map',
         type: `Map(${raw.size})`,
         value: `Map(${raw.size})`,
@@ -527,6 +536,7 @@ function captureRuntimeVariables(topFrameLocals, tracker, prevSnapshots, runtime
       nextSnapshots[name] = { signature: sig, display: `Set(${raw.size})`, setList };
       vars.push({
         name,
+        scope: varScope,
         kind: 'set',
         type: `Set(${raw.size})`,
         value: `Set(${raw.size})`,
@@ -563,6 +573,7 @@ function captureRuntimeVariables(topFrameLocals, tracker, prevSnapshots, runtime
     nextSnapshots[name] = { signature: sig, display: `${kindName} @ ${addr}`, entryMap };
     vars.push({
       name,
+      scope: varScope,
       kind: isPointerNode ? 'pointer' : 'object',
       type: kindName,
       value: `${kindName} @ ${addr}`,
@@ -573,6 +584,7 @@ function captureRuntimeVariables(topFrameLocals, tracker, prevSnapshots, runtime
     });
   }
 
+  vars.sort((a, b) => (scopeOrder[a.scope] ?? 0) - (scopeOrder[b.scope] ?? 0));
   return { vars, nextSnapshots };
 }
 
@@ -667,30 +679,66 @@ function extractDeclaredIdentifiers(pattern, outSet) {
   }
 }
 
-function collectScopeVars(node, varsSet) {
-  if (!node || typeof node !== 'object') return;
-  if (node.type === 'VariableDeclarator') {
-    extractDeclaredIdentifiers(node.id, varsSet);
+function collectDirectBlockVars(stmts, varsSet) {
+  if (!Array.isArray(stmts)) return;
+  for (const stmt of stmts) {
+    if (!stmt || typeof stmt !== 'object') continue;
+    if (stmt.type === 'VariableDeclaration') {
+      for (const decl of stmt.declarations || []) {
+        extractDeclaredIdentifiers(decl.id, varsSet);
+      }
+    } else if (stmt.type === 'FunctionDeclaration' && stmt.id && stmt.id.name) {
+      varsSet.add(stmt.id.name);
+    }
   }
+}
+
+function collectHoistedVarDecls(node, varsSet) {
+  if (!node || typeof node !== 'object') return;
   if (node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression') {
-    return; // don't leak nested function locals into outer scope
+    return;
+  }
+  if (node.type === 'VariableDeclaration' && node.kind === 'var') {
+    for (const decl of node.declarations || []) {
+      extractDeclaredIdentifiers(decl.id, varsSet);
+    }
   }
   for (const key of Object.keys(node)) {
     if (key === 'loc' || key === 'start' || key === 'end') continue;
     const val = node[key];
     if (Array.isArray(val)) {
-      for (const item of val) collectScopeVars(item, varsSet);
+      for (const item of val) collectHoistedVarDecls(item, varsSet);
     } else if (val && typeof val === 'object' && val.type) {
-      collectScopeVars(val, varsSet);
+      collectHoistedVarDecls(val, varsSet);
     }
   }
 }
 
-function makeLocalsCaptureExpr(varNames) {
-  const parts = Array.from(varNames).map(
-    (name) => `${JSON.stringify(name)}: (typeof ${name} !== "undefined" ? ${name} : undefined)`
+function demoteScopeMap(parentScopeMap, demotedKind) {
+  const next = new Map();
+  if (!parentScopeMap) return next;
+  for (const [name, kind] of parentScopeMap.entries()) {
+    next.set(name, kind === 'closure' ? 'closure' : demotedKind);
+  }
+  return next;
+}
+
+function makeScopedLocalsCaptureExpr(scopeMap) {
+  const entries = scopeMap instanceof Map
+    ? Array.from(scopeMap.entries())
+    : Array.from(scopeMap || []).map((name) => [name, 'local']);
+  if (entries.length === 0) {
+    return '() => ({ locals: {}, scopes: {} })';
+  }
+  const stmts = entries.map(
+    ([name, scopeKind]) =>
+      `try { __ca_o[${JSON.stringify(name)}] = ${name}; __ca_m[${JSON.stringify(name)}] = ${JSON.stringify(scopeKind)}; } catch {}`
   );
-  return `() => ({ ${parts.join(', ')} })`;
+  return `() => { const __ca_o = {}; const __ca_m = {}; ${stmts.join(' ')} return { locals: __ca_o, scopes: __ca_m }; }`;
+}
+
+function makeLocalsCaptureExpr(varNames) {
+  return makeScopedLocalsCaptureExpr(varNames);
 }
 
 function instrumentJsFallback(codeStr) {
@@ -705,16 +753,21 @@ function instrumentJsFallback(codeStr) {
     throw new SyntaxError('Expected a named function declaration (e.g. function removeTail(head) { ... }).');
   }
   const fnName = fnMatch[1];
-  const scopeVars = new Set(
-    fnMatch[2]
-      .split(',')
-      .map((p) => p.trim().split('=')[0].trim())
-      .filter((p) => /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(p))
-  );
-  const varRe = /\b(?:let|const|var)\s+([a-zA-Z_$][a-zA-Z0-9_$]*)/g;
-  let vm;
-  while ((vm = varRe.exec(codeStr)) !== null) scopeVars.add(vm[1]);
-  const captureExpr = makeLocalsCaptureExpr(scopeVars);
+  const paramNames = fnMatch[2]
+    .split(',')
+    .map((p) => p.trim().split('=')[0].trim())
+    .filter((p) => /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(p));
+  const scopeStack = [new Set(paramNames)];
+
+  const buildFallbackCapture = () => {
+    const scopeMap = new Map();
+    const topIdx = scopeStack.length - 1;
+    for (let s = 0; s <= topIdx; s++) {
+      const kind = s === topIdx ? 'local' : 'outer';
+      for (const v of scopeStack[s]) scopeMap.set(v, kind);
+    }
+    return makeScopedLocalsCaptureExpr(scopeMap);
+  };
 
   const lines = codeStr.split('\n');
   const out = [];
@@ -730,7 +783,7 @@ function instrumentJsFallback(codeStr) {
       inFn = true;
       braceDepth = (raw.match(/\{/g) || []).length - (raw.match(/\}/g) || []).length;
       out.push(raw);
-      out.push(`__ca_enter(${JSON.stringify(fnName)}, ${lineNum}, ${captureExpr}); try {`);
+      out.push(`__ca_enter(${JSON.stringify(fnName)}, ${lineNum}, ${buildFallbackCapture()}); try {`);
       continue;
     }
 
@@ -747,6 +800,12 @@ function instrumentJsFallback(codeStr) {
         continue;
       }
 
+      // Collect any variable declarations on this line into the current block scope (or new block if `for (let i...) {`)
+      const declRe = /\b(?:let|const|var)\s+([a-zA-Z_$][a-zA-Z0-9_$]*)/g;
+      const lineDecls = [];
+      let dm;
+      while ((dm = declRe.exec(trimmed)) !== null) lineDecls.push(dm[1]);
+
       const isExecutable =
         trimmed &&
         !trimmed.startsWith('//') &&
@@ -754,12 +813,26 @@ function instrumentJsFallback(codeStr) {
         !trimmed.startsWith('*') &&
         trimmed !== '}' &&
         trimmed !== '{' &&
-        !trimmed.startsWith('else');
+        !trimmed.startsWith('else') &&
+        !trimmed.startsWith('function ');
 
       if (isExecutable) {
-        out.push(`__ca_step(${lineNum}, 1, ${JSON.stringify(fnName)}, ${captureExpr}); ${raw}`);
+        const cap = buildFallbackCapture();
+        out.push(`__ca_step(${lineNum}, 1, ${JSON.stringify(fnName)}, ${cap}); ${raw}`);
       } else {
         out.push(raw);
+      }
+
+      if (opens > closes) {
+        for (let d = 0; d < opens - closes; d++) scopeStack.push(new Set());
+        const targetScope = scopeStack[scopeStack.length - 1];
+        for (const v of lineDecls) targetScope.add(v);
+      } else {
+        const curScope = scopeStack[scopeStack.length - 1];
+        for (const v of lineDecls) curScope.add(v);
+        if (closes > opens) {
+          for (let d = 0; d < closes - opens && scopeStack.length > 1; d++) scopeStack.pop();
+        }
       }
       braceDepth = nextDepth;
     } else {
@@ -792,15 +865,60 @@ function instrumentJsWithAcorn(codeStr) {
   let primaryFnName = null;
   const edits = []; // { start, end, text }
 
-  function instrumentBlock(blockNode, fnName, scopeVars) {
+  function instrumentNestedFunctionsInExpr(expr, enclosingScopeMap) {
+    if (!expr || typeof expr !== 'object') return;
+    if (expr.type === 'FunctionExpression' || expr.type === 'ArrowFunctionExpression') {
+      if (expr.body && expr.body.type === 'BlockStatement') {
+        instrumentFunction(expr, enclosingScopeMap);
+      }
+      return;
+    }
+    for (const key of Object.keys(expr)) {
+      if (key === 'loc' || key === 'start' || key === 'end') continue;
+      const val = expr[key];
+      if (Array.isArray(val)) {
+        for (const item of val) instrumentNestedFunctionsInExpr(item, enclosingScopeMap);
+      } else if (val && typeof val === 'object' && val.type) {
+        instrumentNestedFunctionsInExpr(val, enclosingScopeMap);
+      }
+    }
+  }
+
+  function instrumentStatementOrBlock(node, fnName, parentScopeMap, extraLocalNames) {
+    if (!node) return;
+    const childScope = demoteScopeMap(parentScopeMap, 'outer');
+    if (extraLocalNames) {
+      for (const n of extraLocalNames) childScope.set(n, 'local');
+    }
+    if (node.type === 'BlockStatement') {
+      instrumentBlock(node, fnName, childScope);
+      return;
+    }
+    const line = node.loc ? node.loc.start.line : 1;
+    const col = node.loc ? node.loc.start.column + 1 : 1;
+    const captureExpr = makeScopedLocalsCaptureExpr(childScope);
+    edits.push({
+      start: node.start,
+      end: node.start,
+      text: `{ __ca_step(${line}, ${col}, ${JSON.stringify(fnName)}, ${captureExpr}); `,
+    });
+    edits.push({ start: node.end, end: node.end, text: ' }' });
+  }
+
+  function instrumentBlock(blockNode, fnName, incomingScopeMap) {
     if (!blockNode || blockNode.type !== 'BlockStatement') return;
-    const captureExpr = makeLocalsCaptureExpr(scopeVars);
+    const blockScope = new Map(incomingScopeMap);
+    const directVars = new Set();
+    collectDirectBlockVars(blockNode.body, directVars);
+    for (const v of directVars) blockScope.set(v, 'local');
+
+    const captureExpr = makeScopedLocalsCaptureExpr(blockScope);
     for (const stmt of blockNode.body) {
       const line = stmt.loc ? stmt.loc.start.line : 1;
       const col = stmt.loc ? stmt.loc.start.column + 1 : 1;
 
       if (stmt.type === 'FunctionDeclaration') {
-        instrumentFunction(stmt);
+        instrumentFunction(stmt, blockScope);
         continue;
       }
 
@@ -811,79 +929,117 @@ function instrumentJsWithAcorn(codeStr) {
         text: `__ca_step(${line}, ${col}, ${JSON.stringify(fnName)}, ${captureExpr}); `,
       });
 
-      if (stmt.type === 'IfStatement') {
-        if (stmt.consequent.type === 'BlockStatement') {
-          instrumentBlock(stmt.consequent, fnName, scopeVars);
-        } else {
-          const cLine = stmt.consequent.loc ? stmt.consequent.loc.start.line : line;
-          const cCol = stmt.consequent.loc ? stmt.consequent.loc.start.column + 1 : col;
-          edits.push({
-            start: stmt.consequent.start,
-            end: stmt.consequent.start,
-            text: `{ __ca_step(${cLine}, ${cCol}, ${JSON.stringify(fnName)}, ${captureExpr}); `,
-          });
-          edits.push({ start: stmt.consequent.end, end: stmt.consequent.end, text: ' }' });
-        }
-        if (stmt.alternate) {
-          if (stmt.alternate.type === 'BlockStatement') {
-            instrumentBlock(stmt.alternate, fnName, scopeVars);
-          } else if (stmt.alternate.type === 'IfStatement') {
-            // handled via synthetic single-statement wrapper
-            const aLine = stmt.alternate.loc ? stmt.alternate.loc.start.line : line;
-            const aCol = stmt.alternate.loc ? stmt.alternate.loc.start.column + 1 : col;
-            edits.push({
-              start: stmt.alternate.start,
-              end: stmt.alternate.start,
-              text: `{ __ca_step(${aLine}, ${aCol}, ${JSON.stringify(fnName)}, ${captureExpr}); `,
-            });
-            edits.push({ start: stmt.alternate.end, end: stmt.alternate.end, text: ' }' });
-          } else {
-            const aLine = stmt.alternate.loc ? stmt.alternate.loc.start.line : line;
-            const aCol = stmt.alternate.loc ? stmt.alternate.loc.start.column + 1 : col;
-            edits.push({
-              start: stmt.alternate.start,
-              end: stmt.alternate.start,
-              text: `{ __ca_step(${aLine}, ${aCol}, ${JSON.stringify(fnName)}, ${captureExpr}); `,
-            });
-            edits.push({ start: stmt.alternate.end, end: stmt.alternate.end, text: ' }' });
+      if (stmt.type === 'VariableDeclaration') {
+        for (const decl of stmt.declarations || []) {
+          if (decl.init) {
+            if (
+              (decl.init.type === 'FunctionExpression' || decl.init.type === 'ArrowFunctionExpression') &&
+              decl.id &&
+              decl.id.name &&
+              !decl.init.id
+            ) {
+              decl.init.id = { name: decl.id.name };
+            }
+            instrumentNestedFunctionsInExpr(decl.init, blockScope);
           }
         }
-      } else if (stmt.type === 'WhileStatement' || stmt.type === 'ForStatement' || stmt.type === 'DoWhileStatement') {
-        const body = stmt.body;
-        if (body.type === 'BlockStatement') {
-          instrumentBlock(body, fnName, scopeVars);
-        } else {
-          const bLine = body.loc ? body.loc.start.line : line;
-          const bCol = body.loc ? body.loc.start.column + 1 : col;
-          edits.push({
-            start: body.start,
-            end: body.start,
-            text: `{ __ca_step(${bLine}, ${bCol}, ${JSON.stringify(fnName)}, ${captureExpr}); `,
-          });
-          edits.push({ start: body.end, end: body.end, text: ' }' });
+      } else if (stmt.type === 'ExpressionStatement' && stmt.expression) {
+        instrumentNestedFunctionsInExpr(stmt.expression, blockScope);
+      } else if (stmt.type === 'ReturnStatement' && stmt.argument) {
+        instrumentNestedFunctionsInExpr(stmt.argument, blockScope);
+      } else if (stmt.type === 'BlockStatement') {
+        instrumentStatementOrBlock(stmt, fnName, blockScope);
+      } else if (stmt.type === 'IfStatement') {
+        instrumentStatementOrBlock(stmt.consequent, fnName, blockScope);
+        if (stmt.alternate) {
+          if (stmt.alternate.type === 'IfStatement') {
+            // Preserve `else if (...)` structure while instrumenting nested branches
+            const altScope = demoteScopeMap(blockScope, 'outer');
+            const altCap = makeScopedLocalsCaptureExpr(altScope);
+            const aLine = stmt.alternate.loc ? stmt.alternate.loc.start.line : line;
+            const aCol = stmt.alternate.loc ? stmt.alternate.loc.start.column + 1 : col;
+            edits.push({
+              start: stmt.alternate.start,
+              end: stmt.alternate.start,
+              text: `{ __ca_step(${aLine}, ${aCol}, ${JSON.stringify(fnName)}, ${altCap}); `,
+            });
+            instrumentStatementOrBlock(stmt.alternate.consequent, fnName, altScope);
+            if (stmt.alternate.alternate) {
+              instrumentStatementOrBlock(stmt.alternate.alternate, fnName, altScope);
+            }
+            edits.push({ start: stmt.alternate.end, end: stmt.alternate.end, text: ' }' });
+          } else {
+            instrumentStatementOrBlock(stmt.alternate, fnName, blockScope);
+          }
+        }
+      } else if (stmt.type === 'WhileStatement' || stmt.type === 'DoWhileStatement') {
+        instrumentStatementOrBlock(stmt.body, fnName, blockScope);
+      } else if (stmt.type === 'ForStatement') {
+        const loopVars = new Set();
+        if (stmt.init && stmt.init.type === 'VariableDeclaration') {
+          for (const decl of stmt.init.declarations || []) extractDeclaredIdentifiers(decl.id, loopVars);
+        }
+        instrumentStatementOrBlock(stmt.body, fnName, blockScope, loopVars);
+      } else if (stmt.type === 'ForOfStatement' || stmt.type === 'ForInStatement') {
+        const loopVars = new Set();
+        if (stmt.left && stmt.left.type === 'VariableDeclaration') {
+          for (const decl of stmt.left.declarations || []) extractDeclaredIdentifiers(decl.id, loopVars);
+        }
+        instrumentStatementOrBlock(stmt.body, fnName, blockScope, loopVars);
+      } else if (stmt.type === 'TryStatement') {
+        if (stmt.block) instrumentStatementOrBlock(stmt.block, fnName, blockScope);
+        if (stmt.handler && stmt.handler.body) {
+          const catchVars = new Set();
+          if (stmt.handler.param) extractDeclaredIdentifiers(stmt.handler.param, catchVars);
+          instrumentStatementOrBlock(stmt.handler.body, fnName, blockScope, catchVars);
+        }
+        if (stmt.finalizer) instrumentStatementOrBlock(stmt.finalizer, fnName, blockScope);
+      } else if (stmt.type === 'SwitchStatement') {
+        const switchScope = demoteScopeMap(blockScope, 'outer');
+        const switchCap = makeScopedLocalsCaptureExpr(switchScope);
+        for (const cNode of stmt.cases || []) {
+          for (const cStmt of cNode.consequent || []) {
+            const cLine = cStmt.loc ? cStmt.loc.start.line : line;
+            const cCol = cStmt.loc ? cStmt.loc.start.column + 1 : col;
+            edits.push({
+              start: cStmt.start,
+              end: cStmt.start,
+              text: `__ca_step(${cLine}, ${cCol}, ${JSON.stringify(fnName)}, ${switchCap}); `,
+            });
+          }
         }
       }
     }
   }
 
-  function instrumentFunction(fnNode) {
+  function instrumentFunction(fnNode, enclosingScopeMap = null) {
     const fnName = (fnNode.id && fnNode.id.name) || 'anonymous';
     if (!primaryFnName && fnNode.id && fnNode.id.name) primaryFnName = fnNode.id.name;
-    const scopeVars = new Set();
-    for (const p of fnNode.params || []) extractDeclaredIdentifiers(p, scopeVars);
+    const fnScope = demoteScopeMap(enclosingScopeMap, 'closure');
+    const paramVars = new Set();
+    for (const p of fnNode.params || []) extractDeclaredIdentifiers(p, paramVars);
+    for (const p of paramVars) fnScope.set(p, 'local');
+
     if (fnNode.body && fnNode.body.type === 'BlockStatement') {
-      for (const stmt of fnNode.body.body) collectScopeVars(stmt, scopeVars);
+      const hoistedVars = new Set();
+      collectHoistedVarDecls(fnNode.body, hoistedVars);
+      for (const hv of hoistedVars) fnScope.set(hv, 'local');
+
+      const directVars = new Set();
+      collectDirectBlockVars(fnNode.body.body, directVars);
+      for (const dv of directVars) fnScope.set(dv, 'local');
+
       const entryLine = fnNode.loc ? fnNode.loc.start.line : 1;
-      const captureExpr = makeLocalsCaptureExpr(scopeVars);
+      const entryCaptureExpr = makeScopedLocalsCaptureExpr(fnScope);
       const bodyOpenPos = fnNode.body.start + 1;
       const bodyClosePos = fnNode.body.end - 1;
 
       edits.push({
         start: bodyOpenPos,
         end: bodyOpenPos,
-        text: `\n__ca_enter(${JSON.stringify(fnName)}, ${entryLine}, ${captureExpr}); try {\n`,
+        text: `\n__ca_enter(${JSON.stringify(fnName)}, ${entryLine}, ${entryCaptureExpr}); try {\n`,
       });
-      instrumentBlock(fnNode.body, fnName, scopeVars);
+      instrumentBlock(fnNode.body, fnName, fnScope);
       edits.push({
         start: bodyClosePos,
         end: bodyClosePos,
@@ -1061,20 +1217,31 @@ function executeAndTraceJsOrTs(codeStr, language, inputBuilderFn, postCheckFn) {
     });
   };
 
+  const unpackCaptured = (getLocals) => {
+    try {
+      const res = getLocals();
+      if (res && typeof res === 'object' && 'locals' in res && 'scopes' in res) {
+        return { locals: res.locals || {}, localScopes: res.scopes || {} };
+      }
+      return { locals: res || {}, localScopes: {} };
+    } catch {
+      return { locals: {}, localScopes: {} };
+    }
+  };
+
   const __ca_enter = (name, line, getLocals) => {
-    let locals = {};
-    try { locals = getLocals(); } catch {}
-    callStack.unshift({ frameId: `f_${stepCount}_${callStack.length}`, fnName: `${name}()`, line, locals });
+    const { locals, localScopes } = unpackCaptured(getLocals);
+    callStack.unshift({ frameId: `f_${stepCount}_${callStack.length}`, fnName: `${name}()`, line, locals, localScopes });
   };
 
   const __ca_step = (line, col, name, getLocals) => {
-    let locals = {};
-    try { locals = getLocals(); } catch {}
+    const { locals, localScopes } = unpackCaptured(getLocals);
     if (callStack[0]) {
       callStack[0].line = line;
       callStack[0].locals = locals;
+      callStack[0].localScopes = localScopes;
     }
-    recordStep(line, col, name, locals);
+    recordStep(line, col, name, locals, { localScopes });
   };
 
   const __ca_exit = () => {
@@ -1214,6 +1381,28 @@ function transpilePythonSubsetToJs(pyCode) {
     if (whileMatch) {
       indentStack.push(indent + 1);
       outLines.push(`${closePrefix}while (${whileMatch[1]}) {`);
+      continue;
+    }
+
+    const forRangeMatch = line.match(/^for\s+([a-zA-Z_][a-zA-Z0-9_]*)\s+in\s+range\s*\((.+)\)\s*:$/);
+    if (forRangeMatch) {
+      const rArgs = forRangeMatch[2].split(',').map((s) => s.trim());
+      const v = forRangeMatch[1];
+      indentStack.push(indent + 1);
+      if (rArgs.length === 1) {
+        outLines.push(`${closePrefix}for (let ${v} = 0; ${v} < (${rArgs[0]}); ${v}++) {`);
+      } else if (rArgs.length === 2) {
+        outLines.push(`${closePrefix}for (let ${v} = (${rArgs[0]}); ${v} < (${rArgs[1]}); ${v}++) {`);
+      } else {
+        outLines.push(`${closePrefix}for (let ${v} = (${rArgs[0]}); (${rArgs[2]}) > 0 ? ${v} < (${rArgs[1]}) : ${v} > (${rArgs[1]}); ${v} += (${rArgs[2]})) {`);
+      }
+      continue;
+    }
+
+    const forInMatch = line.match(/^for\s+([a-zA-Z_][a-zA-Z0-9_]*)\s+in\s+(.+)\s*:$/);
+    if (forInMatch) {
+      indentStack.push(indent + 1);
+      outLines.push(`${closePrefix}for (let ${forInMatch[1]} of (${forInMatch[2]})) {`);
       continue;
     }
 
@@ -1426,11 +1615,13 @@ function executeAndTraceLanguage(codeStr, language, inputBuilderFn, postCheckFn)
     prevTopLocals = { ...curTop };
 
     const rawTopLocals = (frames[0] && frames[0].locals) || localsObj || {};
+    const rawTopScopes = (frames[0] && frames[0].localScopes) || extraOpts.localScopes || {};
     const { vars: varSnapshots, nextSnapshots } = captureRuntimeVariables(
       rawTopLocals,
       tracker,
       prevVarSnapshots,
-      runtimeShapes
+      runtimeShapes,
+      rawTopScopes
     );
     prevVarSnapshots = nextSnapshots;
 
@@ -1451,20 +1642,31 @@ function executeAndTraceLanguage(codeStr, language, inputBuilderFn, postCheckFn)
     });
   };
 
+  const unpackCaptured = (getLocals) => {
+    try {
+      const res = getLocals();
+      if (res && typeof res === 'object' && 'locals' in res && 'scopes' in res) {
+        return { locals: res.locals || {}, localScopes: res.scopes || {} };
+      }
+      return { locals: res || {}, localScopes: {} };
+    } catch {
+      return { locals: {}, localScopes: {} };
+    }
+  };
+
   const __ca_enter = (name, line, getLocals) => {
-    let locals = {};
-    try { locals = getLocals(); } catch {}
-    callStack.unshift({ frameId: `f_${stepCount}_${callStack.length}`, fnName: `${name}()`, line, locals });
+    const { locals, localScopes } = unpackCaptured(getLocals);
+    callStack.unshift({ frameId: `f_${stepCount}_${callStack.length}`, fnName: `${name}()`, line, locals, localScopes });
   };
 
   const __ca_step = (line, col, name, getLocals) => {
-    let locals = {};
-    try { locals = getLocals(); } catch {}
+    const { locals, localScopes } = unpackCaptured(getLocals);
     if (callStack[0]) {
       callStack[0].line = line;
       callStack[0].locals = locals;
+      callStack[0].localScopes = localScopes;
     }
-    recordStep(line, col, name, locals);
+    recordStep(line, col, name, locals, { localScopes });
   };
 
   const __ca_exit = () => {

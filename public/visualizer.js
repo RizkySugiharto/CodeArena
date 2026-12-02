@@ -13,6 +13,16 @@
       .replace(/"/g, '&quot;');
   }
 
+  function renderScopeBadge(scope) {
+    if (scope === 'outer') {
+      return '<span title="Accessible from enclosing block scope" class="px-1 py-0.2 rounded-sm bg-indigo-signal/15 border border-indigo-signal/40 text-indigo-signal text-[9px] uppercase tracking-wider shrink-0">outer</span>';
+    }
+    if (scope === 'closure') {
+      return '<span title="Captured from enclosing function closure" class="px-1 py-0.2 rounded-sm bg-amber-ai/15 border border-amber-ai/40 text-amber-ai text-[9px] uppercase tracking-wider shrink-0">closure</span>';
+    }
+    return '';
+  }
+
   function renderStackAndVars(snap) {
     const frames = (snap && Array.isArray(snap.callStack)) ? snap.callStack : [];
     const stdout = (snap && Array.isArray(snap.stdout)) ? snap.stdout : [];
@@ -47,6 +57,7 @@
                         <div class="py-1 flex items-center justify-between gap-2 ${isMut ? 'bg-amber-ai/10 px-1 rounded-sm' : ''}">
                           <div class="flex items-center gap-1.5 min-w-0">
                             <span class="${isMut ? 'text-amber-ai font-semibold' : 'text-cyan-stack'} truncate">${esc(k)}</span>
+                            ${renderScopeBadge(info.scope)}
                             <span class="text-[10px] text-light-on-surface-variant dark:text-dark-on-surface-variant">${esc(info.type || '')}</span>
                           </div>
                           <div class="flex items-center gap-1 shrink-0">
@@ -169,49 +180,77 @@
       let pathD = '';
       let labelX = 0;
       let labelY = 0;
+      let startX = from.x + NODE_W;
+      let startY = from.y + NODE_H / 2;
+      let tipX = to.x - 4;
+      let tipY = to.y + NODE_H / 2;
 
       if (from.idx === to.idx) {
         // Self-loop arc
-        const sx = from.x + NODE_W - 18;
-        const sy = from.y;
-        pathD = `M ${sx} ${sy} C ${sx + 34} ${sy - 38}, ${from.x + 18} ${sy - 38}, ${from.x + 24} ${sy - 2}`;
+        startX = from.x + NODE_W - 18;
+        startY = from.y;
+        tipX = from.x + 24;
+        tipY = startY - 2;
+        pathD = `M ${startX} ${startY} C ${startX + 34} ${startY - 38}, ${from.x + 18} ${startY - 38}, ${tipX} ${tipY}`;
         labelX = from.x + NODE_W / 2;
-        labelY = sy - 30;
+        labelY = startY - 30;
       } else if (to.x > from.x && Math.abs(to.y - from.y) < 10) {
         // Straight right arrow
-        const x1 = from.x + NODE_W;
-        const y1 = from.y + NODE_H / 2;
-        const x2 = to.x - 4;
-        const y2 = to.y + NODE_H / 2;
-        pathD = `M ${x1} ${y1} L ${x2} ${y2}`;
-        labelX = (x1 + x2) / 2;
-        labelY = y1 - 8;
+        startX = from.x + NODE_W;
+        startY = from.y + NODE_H / 2;
+        tipX = to.x - 4;
+        tipY = to.y + NODE_H / 2;
+        pathD = `M ${startX} ${startY} L ${tipX} ${tipY}`;
+        labelX = (startX + tipX) / 2;
+        labelY = startY - 8;
       } else if (to.x < from.x && Math.abs(to.y - from.y) < 10) {
         // Back-edge curve underneath
-        const x1 = from.x + NODE_W / 2;
-        const y1 = from.y + NODE_H;
-        const x2 = to.x + NODE_W / 2;
-        const y2 = to.y + NODE_H + 4;
-        const ctrlY = Math.max(y1, y2) + 42;
-        pathD = `M ${x1} ${y1} C ${x1} ${ctrlY}, ${x2} ${ctrlY}, ${x2} ${y2}`;
-        labelX = (x1 + x2) / 2;
+        startX = from.x + NODE_W / 2;
+        startY = from.y + NODE_H;
+        tipX = to.x + NODE_W / 2;
+        tipY = to.y + NODE_H + 4;
+        const ctrlY = Math.max(startY, tipY) + 42;
+        pathD = `M ${startX} ${startY} C ${startX} ${ctrlY}, ${tipX} ${ctrlY}, ${tipX} ${tipY}`;
+        labelX = (startX + tipX) / 2;
         labelY = ctrlY - 4;
       } else {
         // Cross-row curved connector
-        const x1 = from.x + NODE_W / 2;
-        const y1 = from.y + NODE_H;
-        const x2 = to.x + NODE_W / 2;
-        const y2 = to.y - 4;
-        const midY = (y1 + y2) / 2;
-        pathD = `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`;
-        labelX = (x1 + x2) / 2 + 8;
+        startX = from.x + NODE_W / 2;
+        startY = from.y + NODE_H;
+        tipX = to.x + NODE_W / 2;
+        tipY = to.y - 4;
+        const midY = (startY + tipY) / 2;
+        pathD = `M ${startX} ${startY} C ${startX} ${midY}, ${tipX} ${midY}, ${tipX} ${tipY}`;
+        labelX = (startX + tipX) / 2 + 8;
         labelY = midY - 4;
       }
+
+      const handleX = Math.round(tipX + (startX - tipX) * 0.2);
+      const handleY = Math.round(tipY + (startY - tipY) * 0.2);
+      const dragHandleSvg = allowPatch
+        ? `
+          <g
+            data-ca-drag-handle="edge"
+            data-from-id="${esc(e.fromId)}"
+            data-field="${esc(e.field)}"
+            data-to-id="${esc(e.toId)}"
+            data-orig-x="${Math.round(startX)}"
+            data-orig-y="${Math.round(startY)}"
+            style="cursor: grab; touch-action: none;"
+          >
+            <title>Drag ${esc(e.field)} pointer to NULL to unlink or onto another node to rewire</title>
+            ${isCycle || isLeak ? `<circle cx="${handleX}" cy="${handleY}" r="11" fill="none" stroke="${stroke}" stroke-width="1.5" stroke-opacity="0.45" class="animate-ping" style="transform-box: fill-box; transform-origin: center;" />` : ''}
+            <circle cx="${handleX}" cy="${handleY}" r="9" fill="rgba(11, 18, 12, 0.92)" stroke="${stroke}" stroke-width="2" />
+            <circle cx="${handleX}" cy="${handleY}" r="3.5" fill="${stroke}" />
+          </g>
+        `
+        : '';
 
       return `
         <g>
           <path d="${pathD}" fill="none" stroke="${stroke}" stroke-width="2" ${dash} marker-end="${marker}" />
-          <text x="${labelX}" y="${labelY}" text-anchor="middle" fill="${stroke}" font-family="JetBrains Mono, monospace" font-size="10">${esc(e.field)}</text>
+          <text x="${labelX}" y="${labelY}" text-anchor="middle" fill="${stroke}" font-family="JetBrains Mono, monospace" font-size="10" style="pointer-events:none;">${esc(e.field)}</text>
+          ${dragHandleSvg}
         </g>
       `;
     }).join('');
@@ -238,7 +277,8 @@
           ];
 
       return `
-        <g transform="translate(${p.x}, ${p.y})">
+        <g transform="translate(${p.x}, ${p.y})" ${allowPatch ? `data-ca-drop-target="${esc(n.id)}"` : ''}>
+          ${allowPatch ? `<rect class="ca-drop-ring" x="-5" y="-5" width="${NODE_W + 10}" height="${NODE_H + 10}" rx="12" fill="none" stroke="#22E58A" stroke-width="2.5" stroke-dasharray="5 3" opacity="0" style="pointer-events:none; transition: opacity 120ms ease;" />` : ''}
           ${ptrs.length > 0 ? `
             <rect x="0" y="-22" width="${Math.min(NODE_W, 18 + ptrs.join(', ').length * 7)}" height="18" rx="4" fill="#003B06" stroke="#22E58A" stroke-width="1" />
             <text x="6" y="-10" fill="#22E58A" font-family="JetBrains Mono, monospace" font-size="10" font-weight="600">↓ ${esc(ptrs.join(', '))}</text>
@@ -258,9 +298,21 @@
 
     const nullTargetSvg = allowPatch
       ? `
-        <g transform="translate(${svgW - 96}, ${PAD_Y + 22})" onclick="handleArenaCanvasPatch()" style="cursor:pointer;">
-          <rect width="78" height="40" rx="20" fill="rgba(230, 130, 54, 0.12)" stroke="${fixed ? '#00FF1A' : '#E68236'}" stroke-width="2" stroke-dasharray="${fixed ? '' : '5 3'}" />
-          <text x="39" y="24" text-anchor="middle" fill="${fixed ? '#00FF1A' : '#E68236'}" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600">${fixed ? 'NULL ✓' : 'NULL'}</text>
+        <g transform="translate(${svgW - 100}, ${PAD_Y + 14})" data-ca-drop-target="NULL" onclick="if(typeof showToast==='function'){ showToast('Drag any pointer arrow handle and drop it on NULL to unlink it.'); }" style="cursor:pointer;">
+          <rect class="ca-drop-ring" x="-6" y="-6" width="96" height="68" rx="16" fill="none" stroke="#E68236" stroke-width="2.5" stroke-dasharray="5 3" opacity="0" style="pointer-events:none; transition: opacity 120ms ease;" />
+          <rect width="84" height="56" rx="12" fill="rgba(230, 130, 54, 0.14)" stroke="${fixed ? '#00FF1A' : '#E68236'}" stroke-width="2" stroke-dasharray="${fixed ? '' : '5 3'}" />
+          <text x="42" y="26" text-anchor="middle" fill="${fixed ? '#00FF1A' : '#E68236'}" font-family="JetBrains Mono, monospace" font-size="12" font-weight="700">${fixed ? 'NULL ✓' : 'NULL'}</text>
+          <text x="42" y="42" text-anchor="middle" fill="#94A3B8" font-family="JetBrains Mono, monospace" font-size="8.5">DROP TO UNLINK</text>
+        </g>
+      `
+      : '';
+
+    const dragOverlaySvg = allowPatch
+      ? `
+        <g class="ca-drag-rubberband" style="display:none; pointer-events:none;">
+          <path class="ca-drag-path" d="" fill="none" stroke="#22E58A" stroke-width="2.5" stroke-dasharray="6 4" marker-end="url(#ca-arrow-drag)" />
+          <rect class="ca-drag-label-bg" x="0" y="0" width="120" height="20" rx="5" fill="#0B120C" stroke="#22E58A" stroke-width="1" />
+          <text class="ca-drag-label" x="0" y="0" text-anchor="middle" fill="#22E58A" font-family="JetBrains Mono, monospace" font-size="10" font-weight="600"></text>
         </g>
       `
       : '';
@@ -268,7 +320,7 @@
     return `
       <div class="w-full overflow-x-auto py-2">
         <div style="transform: scale(${zoom / 100}); transform-origin: top left; width: ${svgW}px;">
-          <svg width="${svgW}" height="${svgH}" viewBox="0 0 ${svgW} ${svgH}" class="block mx-auto">
+          <svg width="${svgW}" height="${svgH}" viewBox="0 0 ${svgW} ${svgH}" class="block mx-auto select-none" ${allowPatch ? 'data-ca-crime-scene="true"' : ''}>
             <defs>
               <marker id="ca-arrow-ok" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                 <path d="M 0 1 L 10 5 L 0 9 z" fill="#00FF1A" />
@@ -276,10 +328,14 @@
               <marker id="ca-arrow-leak" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                 <path d="M 0 1 L 10 5 L 0 9 z" fill="#FF6B4A" />
               </marker>
+              <marker id="ca-arrow-drag" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#22E58A" />
+              </marker>
             </defs>
             ${edgesSvg}
             ${nodesSvg}
             ${nullTargetSvg}
+            ${dragOverlaySvg}
           </svg>
         </div>
       </div>
@@ -387,6 +443,7 @@
                 : 'bg-light-surface-container-low dark:bg-dark-surface-container-low border-light-outline dark:border-dark-outline text-light-on-surface dark:text-dark-on-surface'
             }">
               <span class="text-cyan-stack font-semibold">${esc(v.name)}</span>
+              ${renderScopeBadge(v.scope)}
               <span class="px-1 py-0.2 rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high text-[10px] text-light-on-surface-variant dark:text-dark-on-surface-variant">${esc(v.type)}</span>
               ${v.mutated && v.prevValue !== null
                 ? `<span class="text-light-on-surface-variant dark:text-dark-on-surface-variant line-through text-[11px]">${esc(v.prevValue)}</span><span class="text-amber-ai">→</span><span class="text-amber-ai font-semibold">${esc(v.value)}</span>`
@@ -408,6 +465,7 @@
             <div class="flex items-center justify-between gap-2 text-mono-sm">
               <div class="flex items-center gap-2">
                 <span class="text-cyan-stack font-semibold">${esc(v.name)}</span>
+                ${renderScopeBadge(v.scope)}
                 <span class="px-1.5 py-0.5 rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high text-[10px] text-emerald-heap">${esc(v.type)}</span>
                 ${v.refId ? `<span class="text-[10px] text-light-on-surface-variant dark:text-dark-on-surface-variant">@ ${esc(v.refId)}</span>` : ''}
               </div>
@@ -453,6 +511,7 @@
             <div class="flex items-center justify-between text-mono-sm">
               <div class="flex items-center gap-2">
                 <span class="text-cyan-stack font-semibold">${esc(v.name)}</span>
+                ${renderScopeBadge(v.scope)}
                 <span class="px-1.5 py-0.5 rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high text-[10px] text-emerald-heap">${esc(v.type)}</span>
               </div>
               ${v.truncated ? '<span class="text-[10px] text-amber-ai">Truncated to 8×8</span>' : ''}
@@ -483,6 +542,7 @@
             <div class="flex items-center justify-between text-mono-sm">
               <div class="flex items-center gap-2">
                 <span class="text-cyan-stack font-semibold">${esc(v.name)}</span>
+                ${renderScopeBadge(v.scope)}
                 <span class="px-1.5 py-0.5 rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high text-[10px] text-purple-boss">${esc(v.type)}</span>
                 ${v.refId ? `<span class="px-1.5 py-0.5 rounded-sm bg-emerald-heap/10 border border-emerald-heap/40 text-[10px] text-emerald-heap">${esc(v.refId)}</span>` : ''}
               </div>
@@ -517,6 +577,7 @@
           <div class="rounded bg-light-surface-container-low dark:bg-dark-surface-container-low border ${v.mutated ? 'border-amber-ai' : 'border-light-outline dark:border-dark-outline'} p-gutter-sm flex flex-col gap-1.5 font-mono">
             <div class="flex items-center gap-2 text-mono-sm">
               <span class="text-cyan-stack font-semibold">${esc(v.name)}</span>
+              ${renderScopeBadge(v.scope)}
               <span class="px-1.5 py-0.5 rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high text-[10px] text-sky-trace">${esc(v.type)}</span>
             </div>
             <div class="flex flex-wrap gap-1.5 text-xs">
@@ -541,6 +602,153 @@
       </div>
     `;
   }
+
+  // Interactive Crime Scene Pointer Drag-and-Drop Controller (Mouse + Touch via Pointer Events)
+  (function initCrimeSceneDragController() {
+    if (typeof document === 'undefined' || global.__caCrimeSceneDragInit) return;
+    global.__caCrimeSceneDragInit = true;
+
+    let activeDrag = null;
+
+    function clientToSvgPoint(svg, clientX, clientY) {
+      const ctm = svg.getScreenCTM();
+      if (!ctm) return { x: 0, y: 0 };
+      const pt = svg.createSVGPoint();
+      pt.x = clientX;
+      pt.y = clientY;
+      const transformed = pt.matrixTransform(ctm.inverse());
+      return { x: transformed.x, y: transformed.y };
+    }
+
+    function clearDropHighlights(svg) {
+      if (!svg) return;
+      svg.querySelectorAll('.ca-drop-ring').forEach((ring) => {
+        ring.setAttribute('opacity', '0');
+      });
+    }
+
+    function findDropTargetAt(svg, clientX, clientY) {
+      const targets = svg.querySelectorAll('[data-ca-drop-target]');
+      const pad = 10;
+      for (const el of targets) {
+        const rect = el.getBoundingClientRect();
+        if (
+          clientX >= rect.left - pad &&
+          clientX <= rect.right + pad &&
+          clientY >= rect.top - pad &&
+          clientY <= rect.bottom + pad
+        ) {
+          return { el, targetId: el.getAttribute('data-ca-drop-target') };
+        }
+      }
+      return null;
+    }
+
+    document.addEventListener('pointerdown', (e) => {
+      const handle = e.target && e.target.closest ? e.target.closest('[data-ca-drag-handle]') : null;
+      if (!handle) return;
+      const svg = handle.closest('svg[data-ca-crime-scene="true"]');
+      if (!svg) return;
+
+      e.preventDefault();
+      if (handle.setPointerCapture && e.pointerId != null) {
+        try { handle.setPointerCapture(e.pointerId); } catch {}
+      }
+
+      activeDrag = {
+        svg,
+        handle,
+        pointerId: e.pointerId,
+        fromNodeId: handle.getAttribute('data-from-id') || '',
+        field: handle.getAttribute('data-field') || '',
+        origToId: handle.getAttribute('data-to-id') || '',
+        origX: Number(handle.getAttribute('data-orig-x')) || 0,
+        origY: Number(handle.getAttribute('data-orig-y')) || 0,
+        hoveredTargetId: null,
+      };
+      handle.style.cursor = 'grabbing';
+
+      const overlay = svg.querySelector('.ca-drag-rubberband');
+      if (overlay) overlay.style.display = 'block';
+    });
+
+    document.addEventListener('pointermove', (e) => {
+      if (!activeDrag) return;
+      e.preventDefault();
+      const { svg, origX, origY, field } = activeDrag;
+      const pt = clientToSvgPoint(svg, e.clientX, e.clientY);
+
+      const overlay = svg.querySelector('.ca-drag-rubberband');
+      const pathEl = overlay && overlay.querySelector('.ca-drag-path');
+      const labelEl = overlay && overlay.querySelector('.ca-drag-label');
+      const labelBg = overlay && overlay.querySelector('.ca-drag-label-bg');
+
+      const hit = findDropTargetAt(svg, e.clientX, e.clientY);
+      clearDropHighlights(svg);
+      activeDrag.hoveredTargetId = null;
+
+      let labelText = `.${field} → ...`;
+      let strokeColor = '#22E58A';
+      if (hit && hit.targetId) {
+        activeDrag.hoveredTargetId = hit.targetId;
+        const ring = hit.el.querySelector('.ca-drop-ring');
+        if (ring) ring.setAttribute('opacity', '1');
+        if (hit.targetId === 'NULL') {
+          labelText = `.${field} = NULL`;
+          strokeColor = '#E68236';
+        } else {
+          labelText = `.${field} → ${hit.targetId}`;
+          strokeColor = '#22E58A';
+        }
+      }
+
+      if (pathEl) {
+        const ctrlX = (origX + pt.x) / 2;
+        const ctrlY = Math.min(origY, pt.y) - 28;
+        pathEl.setAttribute('d', `M ${origX} ${origY} Q ${ctrlX} ${ctrlY} ${pt.x} ${pt.y}`);
+        pathEl.setAttribute('stroke', strokeColor);
+      }
+      if (labelEl && labelBg) {
+        const midX = (origX + pt.x) / 2;
+        const midY = Math.min(origY, pt.y) - 22;
+        const bgW = Math.max(86, labelText.length * 7 + 16);
+        labelBg.setAttribute('x', String(midX - bgW / 2));
+        labelBg.setAttribute('y', String(midY - 14));
+        labelBg.setAttribute('width', String(bgW));
+        labelBg.setAttribute('stroke', strokeColor);
+        labelEl.setAttribute('x', String(midX));
+        labelEl.setAttribute('y', String(midY - 1));
+        labelEl.setAttribute('fill', strokeColor);
+        labelEl.textContent = labelText;
+      }
+    });
+
+    function finishDrag(e) {
+      if (!activeDrag) return;
+      const drag = activeDrag;
+      activeDrag = null;
+      drag.handle.style.cursor = 'grab';
+      clearDropHighlights(drag.svg);
+      const overlay = drag.svg.querySelector('.ca-drag-rubberband');
+      if (overlay) overlay.style.display = 'none';
+
+      const hit = e ? findDropTargetAt(drag.svg, e.clientX, e.clientY) : null;
+      const targetId = (hit && hit.targetId) || drag.hoveredTargetId;
+      if (!targetId) return;
+      if (targetId === drag.origToId) return;
+
+      if (typeof global.handleCrimeScenePointerDrop === 'function') {
+        global.handleCrimeScenePointerDrop({
+          fromNodeId: drag.fromNodeId,
+          field: drag.field,
+          toNodeId: targetId,
+        });
+      }
+    }
+
+    document.addEventListener('pointerup', finishDrag);
+    document.addEventListener('pointercancel', () => finishDrag(null));
+  })();
 
   global.CodeArenaVisualizer = {
     renderStackAndVars,

@@ -1396,6 +1396,34 @@
     refreshArenaWorkerTrace('trace');
   };
 
+  // Crime Scene Drag-to-Rewire / Drag-to-NULL Pointer Patcher (Strictly disabled in Party Mode)
+  window.handleCrimeScenePointerDrop = async function (payload) {
+    if (state.arenaMode === 'party') {
+      showToast('Crime Scene helpers are disabled in competitive Party matches.');
+      return;
+    }
+    const c = getActiveCase();
+    if (!c || !window.CodeArenaPointerPatcher) return;
+    const lang = getCaseActiveLanguage(c);
+    const snap = (state.arenaTrace && state.arenaTrace[state.arenaStep]) || {};
+    const patchRes = window.CodeArenaPointerPatcher.patchPointerAssignment({
+      code: c.draftCode,
+      language: lang,
+      snapshot: snap,
+      fromNodeId: payload && payload.fromNodeId,
+      field: payload && payload.field,
+      toNodeId: payload && payload.toNodeId,
+      caseObj: c,
+    });
+    if (!patchRes.patched) {
+      showToast(patchRes.note);
+      return;
+    }
+    commitIdeCode(patchRes.code, patchRes.code.length, patchRes.code.length, true);
+    await window.handleArenaRun();
+    showToast(`Crime Scene Patch: ${patchRes.note} (Ctrl+Z to undo)`);
+  };
+
   // Solo Crime Scene Surgical Patch (Never overwrites with full solution; strictly disabled in Party Mode)
   window.handleArenaCanvasPatch = async function () {
     if (state.arenaMode === 'party') {
@@ -1521,6 +1549,11 @@
         partyCode: state.arenaMode === 'party' ? db.party.code : undefined,
       });
 
+      // Auto-sync active shared trace session if one exists for this case (otherwise no-op)
+      if (typeof getSavedCaseTraceId === 'function' && getSavedCaseTraceId(c.id) && typeof window.saveCurrentSharedTrace === 'function') {
+        await window.saveCurrentSharedTrace();
+      }
+
       if (state.arenaMode === 'party') {
         const matchRes = buildPartyMatchResult('WIN', c, results, totalMs);
         const finishRes = await API.finishParty(db.party.code, {
@@ -1561,16 +1594,76 @@
     }
   };
 
-  // Share Trace -> POST /api/v1/traces
+  // In-place refresh for Shared Trace page without reloading the whole page
+  window.refreshSharedTrace = async function () {
+    if (state.sharedTraceRefreshing) return;
+    const pathMatch = window.location.pathname.match(/^\/trace\/([^/]+)$/);
+    const traceId = URL_PARAMS.get('id') || (pathMatch && pathMatch[1]) || state.activeTraceId || 'tr_9f2a';
+    state.sharedTraceRefreshing = true;
+    renderApp();
+    try {
+      const res = await API.getPageTrace(traceId);
+      if (res.linkedCase && !db.cases.some((c) => c.id === res.linkedCase.id)) {
+        db.cases.unshift(res.linkedCase);
+      }
+      if (res.trace) {
+        const t = res.trace;
+        db.sharedTraces[t.id] = t;
+        state.activeTraceId = t.id;
+        state.traceStep = t.step || 0;
+        const baseCase = res.linkedCase || db.cases.find((c) => c.id === t.caseId) || { id: t.caseId, tests: [] };
+        const wTrace = await window.runCodeInIsolatedWorker(baseCase, t.code, 3000, {
+          mode: 'trace',
+          language: (t.language || 'javascript').toLowerCase(),
+        });
+        if (wTrace && Array.isArray(wTrace.trace) && wTrace.trace.length > 0) {
+          state.sharedTraceSteps = wTrace.trace;
+          state.traceStep = Math.min(state.traceStep, wTrace.trace.length - 1);
+        }
+      }
+      showToast('Trace session refreshed ✓');
+    } catch (err) {
+      showToast('Failed to refresh trace: ' + err.message);
+    } finally {
+      state.sharedTraceRefreshing = false;
+      renderApp();
+    }
+  };
+
+  // Share Trace -> Reuse per-case trace ID in localStorage (creates once via POST /api/v1/traces, updates on Ctrl+S via PUT /api/v1/traces/:id)
   window.shareCurrentArenaTrace = async function () {
     const c = getActiveCase();
-    if (!c) return;
+    if (!c || state.shareTraceLoading) return;
     const lang = getCaseActiveLanguage(c);
     const meta = getLangMeta(lang);
     const snap = state.arenaTrace[state.arenaStep] || { isLeaked: false };
+    const fileName = `${c.slug || 'solution'}.${meta.ext}`;
+
+    const existingId = typeof getSavedCaseTraceId === 'function' ? getSavedCaseTraceId(c.id) : null;
+    if (existingId) {
+      const url = `${window.location.origin}/trace/${encodeURIComponent(existingId)}`;
+      if (typeof copyTextToClipboard === 'function') {
+        copyTextToClipboard(url, `Trace link copied: /trace/${existingId} ✓`);
+      }
+      state.shareTraceModal = {
+        id: existingId,
+        url,
+        fileName,
+        caseTitle: c.title,
+        language: meta.label,
+        step: state.arenaStep + 1,
+        maxSteps: Math.max(1, state.arenaTrace.length),
+        isLeaked: !!snap.isLeaked,
+      };
+      renderModal();
+      return;
+    }
+
+    state.shareTraceLoading = true;
+    renderApp();
     try {
       const { trace } = await API.createTrace({
-        fileName: `${c.slug || 'solution'}.${meta.ext}`,
+        fileName,
         caseId: c.id,
         language: lang,
         step: state.arenaStep,
@@ -1578,11 +1671,103 @@
         code: c.draftCode,
         isLeaked: !!snap.isLeaked,
       });
-      goTo(`/trace/${encodeURIComponent(trace.id)}`);
+      if (typeof setSavedCaseTraceId === 'function') setSavedCaseTraceId(c.id, trace.id);
+      const url = `${window.location.origin}/trace/${encodeURIComponent(trace.id)}`;
+      if (typeof copyTextToClipboard === 'function') {
+        copyTextToClipboard(url, `Trace link copied: /trace/${trace.id} ✓`);
+      }
+      state.shareTraceModal = {
+        id: trace.id,
+        url,
+        fileName: trace.fileName || fileName,
+        caseTitle: c.title,
+        language: meta.label,
+        step: (trace.step ?? state.arenaStep) + 1,
+        maxSteps: Math.max(1, trace.maxSteps || state.arenaTrace.length),
+        isLeaked: !!trace.isLeaked,
+      };
+      renderModal();
     } catch (err) {
       showToast('Share trace error: ' + err.message);
+    } finally {
+      state.shareTraceLoading = false;
+      renderApp();
     }
   };
+
+  window.saveCurrentSharedTrace = async function () {
+    const c = getActiveCase();
+    if (!c) return false;
+    const existingId = typeof getSavedCaseTraceId === 'function' ? getSavedCaseTraceId(c.id) : null;
+    if (!existingId) return false;
+    if (state.shareTraceLoading) return true;
+
+    const lang = getCaseActiveLanguage(c);
+    const meta = getLangMeta(lang);
+    const snap = state.arenaTrace[state.arenaStep] || { isLeaked: false };
+    const fileName = `${c.slug || 'solution'}.${meta.ext}`;
+    const payload = {
+      fileName,
+      caseId: c.id,
+      language: lang,
+      step: state.arenaStep,
+      maxSteps: Math.max(1, state.arenaTrace.length),
+      code: c.draftCode,
+      isLeaked: !!snap.isLeaked,
+    };
+
+    state.shareTraceLoading = true;
+    try {
+      let trace;
+      try {
+        const res = await API.updateTrace(existingId, payload);
+        trace = res.trace;
+      } catch (err) {
+        if (err && err.status === 404) {
+          const res = await API.createTrace(payload);
+          trace = res.trace;
+          if (typeof setSavedCaseTraceId === 'function') setSavedCaseTraceId(c.id, trace.id);
+        } else {
+          throw err;
+        }
+      }
+      const url = `${window.location.origin}/trace/${encodeURIComponent(trace.id)}`;
+      if (state.shareTraceModal) {
+        state.shareTraceModal = {
+          ...state.shareTraceModal,
+          id: trace.id,
+          url,
+          fileName: trace.fileName || fileName,
+          language: meta.label,
+          step: (trace.step ?? state.arenaStep) + 1,
+          maxSteps: Math.max(1, trace.maxSteps || state.arenaTrace.length),
+          isLeaked: !!trace.isLeaked,
+        };
+        renderModal();
+      }
+      showToast(`Saved latest changes to shared trace /trace/${trace.id} ✓`);
+      return true;
+    } catch (err) {
+      showToast('Failed to save shared trace: ' + err.message);
+      return false;
+    } finally {
+      state.shareTraceLoading = false;
+    }
+  };
+
+  // Global Ctrl+S / Cmd+S shortcut in Arena: saves latest code & step into active shared trace if one exists (otherwise does nothing)
+  if (CURRENT_PAGE === 'arena' && !window.__caShareTraceKeyBound) {
+    window.__caShareTraceKeyBound = true;
+    document.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's') {
+        const c = getActiveCase();
+        const existingId = c && typeof getSavedCaseTraceId === 'function' ? getSavedCaseTraceId(c.id) : null;
+        if (!existingId) return;
+        e.preventDefault();
+        window.saveCurrentSharedTrace();
+      }
+    });
+  }
 
   // Navigate to dedicated bookmarkable Case & Lesson Editor pages when clicked from Studio hub
   if (CURRENT_PAGE === 'studio') {

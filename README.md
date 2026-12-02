@@ -36,7 +36,7 @@ CodeArena menggabungkan kekuatan visualisasi ala _Python Tutor_ dengan mekanik t
 
 | Fitur / Kapabilitas                               | Python Tutor | Codewars / LeetCode |      **CodeArena**       |
 | :------------------------------------------------ | :----------: | :-----------------: | :----------------------: |
-| Visualisasi _Call Stack_ & _Heap_                 | ✅ (UI Kaku) |         ❌          | ✅ **(Modern & 60 FPS)** |
+| Visualisasi _Call Stack_ & _Heap_                 | ✅ (UI Kaku) |         ❌          |            ✅            |
 | **Crime Scene Debugger** (_Drag-to-Fix Pointer_)  |      ❌      |         ❌          |    ✅ **(Eksklusif)**    |
 | Mode **Solo Training** + _Cloud Draft Auto-Save_  |      ❌      |         ✅          |            ✅            |
 | Mode **Party Multiplayer (1v1 – 5v5)**            |      ❌      |         ❌          |            ✅            |

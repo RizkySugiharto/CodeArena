@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { eq } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import { getDb, schema } from '../db/index.js';
-import { requireAuth, type AppVariables } from '../middleware/auth.js';
+import { type AppVariables } from '../middleware/auth.js';
 
 export const tracesRoutes = new Hono<{ Variables: AppVariables }>();
 
@@ -31,8 +31,8 @@ tracesRoutes.get('/:id', async (c) => {
   return c.json({ trace });
 });
 
-tracesRoutes.post('/', requireAuth, zValidator('json', createTraceSchema), async (c) => {
-  const user = c.get('user')!;
+tracesRoutes.post('/', zValidator('json', createTraceSchema), async (c) => {
+  const user = c.get('user');
   const body = c.req.valid('json');
   const db = getDb();
   const id = `tr_${nanoid(6).toLowerCase()}`;
@@ -41,7 +41,7 @@ tracesRoutes.post('/', requireAuth, zValidator('json', createTraceSchema), async
     .insert(schema.sharedTraces)
     .values({
       id,
-      authorHandle: user.handle,
+      authorHandle: user ? user.handle : '@guest',
       language: body.language,
       fileName: body.fileName,
       caseId: body.caseId,
@@ -53,4 +53,27 @@ tracesRoutes.post('/', requireAuth, zValidator('json', createTraceSchema), async
     .returning();
 
   return c.json({ trace: created }, 201);
+});
+
+tracesRoutes.put('/:id', zValidator('json', createTraceSchema), async (c) => {
+  const id = c.req.param('id');
+  const body = c.req.valid('json');
+  const db = getDb();
+
+  const [updated] = await db
+    .update(schema.sharedTraces)
+    .set({
+      language: body.language,
+      fileName: body.fileName,
+      caseId: body.caseId,
+      step: body.step,
+      maxSteps: body.maxSteps,
+      code: body.code,
+      isLeaked: body.isLeaked,
+    })
+    .where(eq(schema.sharedTraces.id, id))
+    .returning();
+
+  if (!updated) return c.json({ error: 'Trace snapshot not found' }, 404);
+  return c.json({ trace: updated });
 });
