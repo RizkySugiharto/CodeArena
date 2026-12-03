@@ -155,6 +155,7 @@
             };
             resolve({
               ok: false,
+              compiler: data.compiler || 'LLVM Clang + LLD (C++17 WASM)',
               error: errObj.message,
               line: data.line || 1,
               column: data.column || 1,
@@ -619,6 +620,53 @@
       ? `run-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
       : undefined;
 
+    // For C++ (Clang/LLD WASM), pre-compile dynamic testGeneratorCode using CodeArenaTestKit
+    // so C++ executes the exact same Basic / Complex / Random test suite as JS/TS/Python.
+    if (lang === 'cpp' && hasGeneratorCode && mode === 'run' && window.CodeArenaTestKit) {
+      try {
+        const refSig =
+          (c.fnSignatureByLang && (c.fnSignatureByLang.typescript || c.fnSignatureByLang.javascript)) ||
+          c.fnSignature ||
+          '';
+        const genOut = window.CodeArenaTestKit.executeTestGenerator(c.testGeneratorCode, {
+          fnSignature: refSig,
+          suiteTimeLimits: c.suiteTimeLimits,
+          seed: runSeed,
+        });
+        const compiled = Array.isArray(genOut?.tests) ? genOut.tests : [];
+        if (compiled.length > 0) {
+          const needsExp = compiled.some((t) => t.computeExpected || t.expected === undefined);
+          const refJs =
+            (c.solutionCodeByLang && (c.solutionCodeByLang.javascript || c.solutionCodeByLang.typescript)) ||
+            '';
+          if (needsExp && refJs) {
+            const refOut = await window.runCodeInIsolatedWorker(
+              { ...c, tests: compiled, testGeneratorCode: '' },
+              refJs,
+              3000,
+              { mode: 'run', language: c.solutionCodeByLang?.javascript ? 'javascript' : 'typescript', silent: true }
+            );
+            if (refOut && Array.isArray(refOut.results)) {
+              const byId = new Map(refOut.results.map((r) => [r.id, r]));
+              for (const t of compiled) {
+                if (t.computeExpected || t.expected === undefined) {
+                  const rr = byId.get(t.id);
+                  if (rr && rr.actual !== undefined) {
+                    t.expected = rr.actual;
+                    t.expectedDisplay = JSON.stringify(rr.actual);
+                    t.computeExpected = false;
+                  }
+                }
+              }
+            }
+          }
+          evalCase = { ...c, tests: compiled };
+        }
+      } catch (genErr) {
+        console.warn('[CodeArena C++ TestKit]', genErr?.message || genErr);
+      }
+    }
+
     if (
       !hasGeneratorCode &&
       mode === 'run' &&
@@ -661,6 +709,7 @@
       vizInput: vizCfg,
       seed: runSeed,
     });
+    state.arenaCompilerError = workerOut && !workerOut.ok ? (workerOut.error || 'Compilation failed.') : null;
     if (workerOut.compiler) state.arenaCompilerLabel = workerOut.compiler;
     if (workerOut.runtimeShapes) state.arenaRuntimeShapes = workerOut.runtimeShapes;
     if (Array.isArray(workerOut.generatedTests) && workerOut.generatedTests.length > 0) {
@@ -1555,7 +1604,7 @@
           const baseCase = res.linkedCase || { id: t.caseId, tests: [] };
           const wTrace = await window.runCodeInIsolatedWorker(baseCase, t.code, 3000, {
             mode: 'trace',
-            language: (t.language || 'javascript').toLowerCase(),
+            language: (function(raw){ const s = String(raw || 'javascript').trim().toLowerCase(); if (s === 'c++' || s === 'cpp' || s === 'cc') return 'cpp'; if (s === 'ts' || s === 'typescript') return 'typescript'; if (s === 'py' || s === 'python') return 'python'; return 'javascript'; })(t.language),
           });
           if (wTrace && Array.isArray(wTrace.trace) && wTrace.trace.length > 0) {
             state.sharedTraceSteps = wTrace.trace;
@@ -2051,13 +2100,18 @@
   // Wire Visualizer Input Selector & Custom Builder directly to real Web Worker trace
   const origSelectViz = window.selectVisualizerTestCase;
   window.selectVisualizerTestCase = function (val) {
-    if (typeof origSelectViz === 'function') origSelectViz(val);
+    state.vizSelectedTestId = val;
+    if (val === 'custom') state.vizCustomEditorOpen = true;
+    renderApp();
     refreshArenaWorkerTrace('trace');
   };
 
   const origVizSpecific = window.visualizeSpecificTestCase;
   window.visualizeSpecificTestCase = function (testId) {
-    if (typeof origVizSpecific === 'function') origVizSpecific(testId);
+    state.vizSelectedTestId = testId;
+    state.vizCustomEditorOpen = false;
+    showToast(`Visualizer synced to ${String(testId || '').toUpperCase()}`);
+    renderApp();
     refreshArenaWorkerTrace('trace');
   };
 
@@ -2153,6 +2207,8 @@
         language: lang,
         vizInput: isPointerLesson ? { values: mod.inputNodes || [10, 20, 30] } : { args: [mod.inputNodes || [1, 2, 3]] },
       });
+      state.lessonCompilerError = workerOut && !workerOut.ok ? (workerOut.error || 'Compilation failed.') : null;
+      if (workerOut.compiler) state.lessonCompilerLabel = workerOut.compiler;
       if (workerOut.runtimeShapes) state.lessonRuntimeShapes = workerOut.runtimeShapes;
       if (Array.isArray(workerOut.trace) && workerOut.trace.length > 0) {
         state.lessonTrace = isPointerLesson
@@ -2300,7 +2356,7 @@
         const baseCase = res.linkedCase || db.cases.find((c) => c.id === t.caseId) || { id: t.caseId, tests: [] };
         const wTrace = await window.runCodeInIsolatedWorker(baseCase, t.code, 3000, {
           mode: 'trace',
-          language: (t.language || 'javascript').toLowerCase(),
+          language: (function(raw){ const s = String(raw || 'javascript').trim().toLowerCase(); if (s === 'c++' || s === 'cpp' || s === 'cc') return 'cpp'; if (s === 'ts' || s === 'typescript') return 'typescript'; if (s === 'py' || s === 'python') return 'python'; return 'javascript'; })(t.language),
         });
         if (wTrace && Array.isArray(wTrace.trace) && wTrace.trace.length > 0) {
           state.sharedTraceSteps = wTrace.trace;

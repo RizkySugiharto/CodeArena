@@ -813,6 +813,12 @@
       arenaPlaybackSpeed: '1x',
       arenaZoom: 100,
       arenaCompilerLabel: 'Acorn ES2022 AST',
+      arenaCompilerError: null,
+      lessonCompilerLabel: 'Acorn ES2022 AST',
+      lessonCompilerError: null,
+      lessonPlaying: false,
+      lessonTimerId: null,
+      lessonPlaybackSpeed: '1x',
       arenaVizView: 'all',
       arenaRuntimeShapes: {},
       lessonTrace: [],
@@ -3850,8 +3856,10 @@
         hist.redo = [];
       }
       c.draftCode = newCode;
-      state.arenaTrace = generateExecutionTrace(c, newCode);
-      state.arenaStep = Math.min(state.arenaStep, state.arenaTrace.length - 1);
+      if (getCaseActiveLanguage(c) === 'javascript' && (!state.arenaTrace || state.arenaTrace.length === 0)) {
+        state.arenaTrace = generateExecutionTrace(c, newCode);
+        state.arenaStep = Math.min(state.arenaStep, state.arenaTrace.length - 1);
+      }
       saveDB();
       if (state.ideExpandedModal) renderModal();
       renderApp();
@@ -3945,8 +3953,6 @@
         h.redo = [];
       }
       c.draftCode = ta.value;
-      state.arenaTrace = generateExecutionTrace(c, ta.value);
-      state.arenaStep = Math.min(state.arenaStep, state.arenaTrace.length - 1);
       updateIdeCursor(ta);
       saveDB();
 
@@ -4308,6 +4314,44 @@
       state.arenaPlaying = false;
     }
 
+    function stopLessonPlayback() {
+      if (state.lessonTimerId) {
+        clearInterval(state.lessonTimerId);
+        state.lessonTimerId = null;
+      }
+      state.lessonPlaying = false;
+    }
+
+    function toggleLessonPlayback(totalSteps) {
+      if (state.lessonPlaying) {
+        stopLessonPlayback();
+        renderApp();
+        return;
+      }
+      const stepsCount = Math.max(1, Number(totalSteps) || (state.lessonTrace ? state.lessonTrace.length : 1));
+      if (state.lessonStep >= stepsCount - 1) {
+        state.lessonStep = 0;
+      }
+      state.lessonPlaying = true;
+      const speedMult = parseFloat(state.lessonPlaybackSpeed) || 1;
+      const delay = Math.max(180, Math.round(700 / speedMult));
+      state.lessonTimerId = setInterval(() => {
+        if (state.page !== 'lesson-display') {
+          stopLessonPlayback();
+          return;
+        }
+        const curLen = (state.lessonTrace && state.lessonTrace.length) || stepsCount;
+        if (state.lessonStep < curLen - 1) {
+          state.lessonStep++;
+          renderApp();
+        } else {
+          stopLessonPlayback();
+          renderApp();
+        }
+      }, delay);
+      renderApp();
+    }
+
     function toggleArenaPlayback() {
       if (state.arenaPlaying) {
         stopArenaPlayback();
@@ -4315,8 +4359,24 @@
         return;
       }
       const c = getActiveCase();
+      const activeArenaLang = isPartyMode ? (db.party.language || 'javascript') : getCaseActiveLanguage(c);
       if (!state.arenaTrace || state.arenaTrace.length === 0) {
-        state.arenaTrace = generateExecutionTrace(c, c.draftCode);
+        state.arenaTrace =
+          activeArenaLang === 'javascript'
+            ? generateExecutionTrace(c, c.draftCode)
+            : [{
+                stepIndex: 0,
+                line: 1,
+                column: 1,
+                callStack: [{ frameId: 'init_0', fnName: 'ready()', line: 1, locals: {}, typedLocals: {} }],
+                variables: [],
+                heap: [],
+                edges: [],
+                stdout: [],
+                isLeaked: false,
+                error: state.arenaCompilerError ? { name: 'CompilerError', message: state.arenaCompilerError } : null,
+                aiInsight: state.arenaCompilerError || 'Click Run to compile and trace your solution.',
+              }];
       }
       if (state.arenaStep >= state.arenaTrace.length - 1) {
         state.arenaStep = 0;
@@ -4438,6 +4498,7 @@
 
     function handleLogout() {
       stopArenaPlayback();
+      stopLessonPlayback();
       stopTracePlayback();
       stopPartyMatchCountdown();
       db.session.signedIn = false;
@@ -4466,6 +4527,7 @@
         page = 'auth';
       }
       stopArenaPlayback();
+      stopLessonPlayback();
       stopTracePlayback();
       if (page !== 'arena') {
         stopPartyMatchCountdown();
@@ -5962,7 +6024,7 @@
                                 <span class="w-4 text-right tabular-nums shrink-0">${lineNum}</span>
                                 <span class="whitespace-pre truncate">${ln || ' '}</span>
                               </div>
-                              ${db.session.user.inlineVars ? `<span class="text-mono-sm text-cyan-stack shrink-0">${topLocals}</span>` : ''}
+                              ${db.session.user.inlineVars ? `<span class="text-mono-sm text-cyan-stack shrink-0 max-w-[50%] truncate" title="${escapeHtml(topLocals)}">${escapeHtml(topLocals)}</span>` : ''}
                             </div>
                           `;
                         }
@@ -6019,7 +6081,7 @@
                       <div class="flex flex-wrap items-center justify-between gap-gutter-xs text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0">
                         <span class="hidden md:inline">Tab: 2 spaces · Ctrl+\`: Run · Ctrl+Shift+\`: Submit</span>
                         <span class="md:hidden">Tab: 2 spaces · Ctrl+\`: Run · Ctrl+Shift+\`: Submit</span>
-                        <span class="text-cyan-stack">UTF-8 · JS</span>
+                        <span class="text-cyan-stack">UTF-8 · ${getLangMeta(isPartyMode ? (db.party.language || 'javascript') : getCaseActiveLanguage(c)).short}</span>
                       </div>
                     </div>
                   </div>
@@ -6152,6 +6214,16 @@
                     </div>
                   `}
                 </div>
+
+                ${(state.arenaCompilerError || (snap && snap.error)) ? `
+                  <div role="alert" class="rounded bg-light-error-container/90 dark:bg-dark-error-container/90 border border-crimson-leak p-gutter-md flex items-start gap-gutter-sm font-mono text-mono-sm text-light-on-error-container dark:text-dark-on-error-container">
+                    <span class="material-symbols-outlined text-crimson-leak shrink-0" aria-hidden="true">error</span>
+                    <div class="min-w-0 flex-1">
+                      <div class="font-semibold text-crimson-leak">${escapeHtml((snap && snap.error && snap.error.name) || 'Compiler / Runtime Error')}</div>
+                      <div class="break-words mt-0.5">${escapeHtml(state.arenaCompilerError || (snap && snap.error && snap.error.message) || 'Execution failed.')}</div>
+                    </div>
+                  </div>
+                ` : ''}
 
                 <!-- Adaptive Visualizer View Toggle (All | Variables | Heap & Pointers) -->
                 <div class="flex flex-wrap items-center justify-between gap-gutter-sm">
@@ -9757,10 +9829,31 @@
       ensureLessonModuleFields(mod);
       ensureLessonIdeHistory(mod);
 
-      const trace = (state.lessonTrace && state.lessonTrace.length > 0) ? state.lessonTrace : generateLessonTrace(mod);
+      const activeModLang = mod.activeLanguage || getLessonAvailableLanguages(mod)[0] || 'javascript';
+      const hasRealLessonTrace = Array.isArray(state.lessonTrace) && state.lessonTrace.length > 0;
+      const trace = hasRealLessonTrace
+        ? state.lessonTrace
+        : activeModLang === 'javascript'
+        ? generateLessonTrace(mod)
+        : [{
+            stepIndex: 0,
+            line: 1,
+            column: 1,
+            callStack: [{ frameId: 'l_init', fnName: 'ready()', line: 1, locals: {}, typedLocals: {} }],
+            variables: [],
+            heap: [],
+            edges: [],
+            stdout: [],
+            isLeaked: false,
+            error: state.lessonCompilerError ? { name: 'CompilerError', message: state.lessonCompilerError } : null,
+            aiInsight: state.lessonCompilerError || 'Click Run Code to compile and step through this lesson.',
+          }];
       const stepIdx = Math.max(0, Math.min(trace.length - 1, state.lessonStep));
       const snap = trace[stepIdx];
-      const isClean = evaluateLessonModuleCode(mod, mod.code);
+      const isClean = hasRealLessonTrace
+        ? (!state.lessonCompilerError && !snap.error && !snap.isLeaked)
+        : evaluateLessonModuleCode(mod, mod.code);
+      const lessonProgressPct = trace.length > 1 ? Math.round((stepIdx / (trace.length - 1)) * 100) : 100;
       const codeLines = (mod.code || '').split('\n');
 
       return `
@@ -10048,23 +10141,63 @@
                     </span>
                   </div>
 
+                  ${(state.lessonCompilerError || (snap && snap.error)) ? `
+                    <div role="alert" class="rounded bg-light-error-container/90 dark:bg-dark-error-container/90 border border-crimson-leak p-gutter-sm flex items-start gap-2 font-mono text-mono-sm text-light-on-error-container dark:text-dark-on-error-container">
+                      <span class="material-symbols-outlined text-crimson-leak shrink-0" aria-hidden="true">error</span>
+                      <div class="min-w-0 flex-1 break-words">${escapeHtml(state.lessonCompilerError || (snap.error && snap.error.message) || 'Execution error')}</div>
+                    </div>
+                  ` : ''}
+
                   <div class="min-h-[140px] flex items-center justify-center py-gutter-sm overflow-x-auto">
                     ${(snap.heap || []).length === 0 ? `
                       <div class="px-gutter-md py-gutter-sm rounded bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant text-center">
-                        This step uses simple values (numbers, text, booleans) — inspect them in the <strong>Variables</strong> panel on the left.
+                        This step uses simple values (numbers, text, booleans, or containers) — inspect them in the <strong>Variables</strong> panel on the left.
                       </div>
-                    ` : (window.CodeArenaVisualizer && typeof window.CodeArenaVisualizer.renderHeapGraph === 'function'
-                      ? window.CodeArenaVisualizer.renderHeapGraph(snap)
+                    ` : (window.CodeArenaVisualizer && typeof window.CodeArenaVisualizer.renderHeapSvg === 'function'
+                      ? window.CodeArenaVisualizer.renderHeapSvg(snap, { zoom: 100, isPartyMode: false, fixed: isClean, allowPatch: false })
                       : '')}
                   </div>
 
-                  <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-light-outline-variant dark:border-dark-outline-variant">
-                    <span class="text-label-sm ${(snap.heap || []).length === 0 || isClean ? 'text-emerald-heap' : 'text-crimson-leak'}">
-                      ${(snap.heap || []).length === 0 ? 'Step executed cleanly' : isClean ? 'Verified: 0 memory leaks detected' : 'Leak detected in current step'}
-                    </span>
-                    <div class="flex items-center gap-2">
-                      <button type="button" onclick="state.lessonStep=Math.max(0, state.lessonStep-1); renderApp();" ${stepIdx === 0 ? 'disabled' : ''} class="px-2.5 py-1 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-[11px] ${stepIdx === 0 ? 'opacity-40 cursor-not-allowed' : 'hover:border-indigo-signal'}">Prev</button>
-                      <button type="button" onclick="state.lessonStep=Math.min(${Math.max(0, trace.length - 1)}, state.lessonStep+1); renderApp();" ${stepIdx >= trace.length - 1 ? 'disabled' : ''} class="px-2.5 py-1 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-[11px] ${stepIdx >= trace.length - 1 ? 'opacity-40 cursor-not-allowed' : 'hover:border-indigo-signal'}">Next</button>
+                  <div class="flex flex-col gap-2 pt-2 border-t border-light-outline-variant dark:border-dark-outline-variant">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <span class="text-label-sm ${state.lessonCompilerError || (snap && snap.error) ? 'text-crimson-leak' : ((snap.heap || []).length === 0 || isClean ? 'text-emerald-heap' : 'text-crimson-leak')}">
+                        ${state.lessonCompilerError || (snap && snap.error) ? 'Compilation / Runtime Error' : (snap.heap || []).length === 0 ? 'Step executed cleanly' : isClean ? 'Verified: 0 memory leaks detected' : 'Leak / cycle detected in current step'}
+                      </span>
+                      <span class="font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">${escapeHtml(state.lessonCompilerLabel || 'Step-by-Step Runner')}</span>
+                    </div>
+
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <div class="flex items-center gap-1">
+                        <button type="button" aria-label="First step" onclick="stopLessonPlayback(); state.lessonStep=0; renderApp();" ${stepIdx === 0 ? 'disabled' : ''} class="w-7 h-7 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline inline-flex items-center justify-center ${stepIdx === 0 ? 'opacity-40 cursor-not-allowed' : 'hover:border-indigo-signal'}">
+                          <span class="material-symbols-outlined text-label-lg" aria-hidden="true">first_page</span>
+                        </button>
+                        <button type="button" aria-label="Previous step" onclick="stopLessonPlayback(); state.lessonStep=Math.max(0, state.lessonStep-1); renderApp();" ${stepIdx === 0 ? 'disabled' : ''} class="w-7 h-7 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline inline-flex items-center justify-center ${stepIdx === 0 ? 'opacity-40 cursor-not-allowed' : 'hover:border-indigo-signal'}">
+                          <span class="material-symbols-outlined text-label-lg" aria-hidden="true">chevron_left</span>
+                        </button>
+                        <button type="button" aria-label="${state.lessonPlaying ? 'Pause' : 'Play'}" onclick="toggleLessonPlayback(${trace.length})" class="w-8 h-7 rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary inline-flex items-center justify-center">
+                          <span class="material-symbols-outlined text-label-lg" aria-hidden="true">${state.lessonPlaying ? 'pause' : 'play_arrow'}</span>
+                        </button>
+                        <button type="button" aria-label="Next step" onclick="stopLessonPlayback(); state.lessonStep=Math.min(${Math.max(0, trace.length - 1)}, state.lessonStep+1); renderApp();" ${stepIdx >= trace.length - 1 ? 'disabled' : ''} class="w-7 h-7 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline inline-flex items-center justify-center ${stepIdx >= trace.length - 1 ? 'opacity-40 cursor-not-allowed' : 'hover:border-indigo-signal'}">
+                          <span class="material-symbols-outlined text-label-lg" aria-hidden="true">chevron_right</span>
+                        </button>
+                        <button type="button" aria-label="Last step" onclick="stopLessonPlayback(); state.lessonStep=${Math.max(0, trace.length - 1)}; renderApp();" ${stepIdx >= trace.length - 1 ? 'disabled' : ''} class="w-7 h-7 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline inline-flex items-center justify-center ${stepIdx >= trace.length - 1 ? 'opacity-40 cursor-not-allowed' : 'hover:border-indigo-signal'}">
+                          <span class="material-symbols-outlined text-label-lg" aria-hidden="true">last_page</span>
+                        </button>
+                      </div>
+
+                      <div class="flex-1 min-w-[120px] flex items-center gap-2">
+                        <div onclick="stopLessonPlayback(); state.lessonStep=Math.max(0, Math.min(${Math.max(0, trace.length - 1)}, Math.round((event.offsetX / Math.max(1, this.clientWidth)) * ${Math.max(0, trace.length - 1)}))); renderApp();" style="cursor:pointer;" class="flex-1 relative h-2 rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high">
+                          <div class="h-full rounded-full bg-indigo-signal" style="width:${lessonProgressPct}%"></div>
+                        </div>
+                        <span class="font-mono text-[11px] tabular-nums shrink-0">${stepIdx + 1}/${trace.length}</span>
+                      </div>
+
+                      <select aria-label="Lesson playback speed" onchange="state.lessonPlaybackSpeed=this.value; if(state.lessonPlaying){ stopLessonPlayback(); toggleLessonPlayback(${trace.length}); }" class="rounded px-2 py-0.5 bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-[11px]">
+                        <option ${state.lessonPlaybackSpeed==='0.5x'?'selected':''}>0.5x</option>
+                        <option ${state.lessonPlaybackSpeed==='1x'?'selected':''}>1x</option>
+                        <option ${state.lessonPlaybackSpeed==='1.5x'?'selected':''}>1.5x</option>
+                        <option ${state.lessonPlaybackSpeed==='2x'?'selected':''}>2x</option>
+                      </select>
                     </div>
                   </div>
                 </div>
@@ -11184,7 +11317,8 @@
                 <textarea
                   id="arena-modal-code-textarea"
                   data-ca-ide="true"
-                  data-ca-lang="${getCaseActiveLanguage(c)}"
+                  data-ca-lang="${state.arenaMode === 'party' ? (db.party.language || 'javascript') : getCaseActiveLanguage(c)}"
+                  data-ca-trace-line="${(state.arenaTrace && state.arenaTrace[state.arenaStep] && state.arenaTrace[state.arenaStep].line) || 0}"
                   data-ca-min-height="420"
                   data-ca-hide-gutter="ide-modal-line-gutter"
                   data-ca-cursor-el="ide-modal-cursor-pos"
@@ -11273,6 +11407,7 @@
                   id="lesson-modal-code-textarea"
                   data-ca-ide="true"
                   data-ca-lang="${mod.activeLanguage || getLessonAvailableLanguages(mod)[0] || 'javascript'}"
+                  data-ca-trace-line="${(state.lessonTrace && state.lessonTrace[state.lessonStep] && state.lessonTrace[state.lessonStep].line) || 0}"
                   data-ca-min-height="420"
                   data-ca-hide-gutter="lesson-ide-modal-line-gutter"
                   data-ca-cursor-el="lesson-ide-modal-cursor-pos"

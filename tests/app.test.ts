@@ -736,3 +736,100 @@ test('Removed redundant /invites/received endpoint and Cases page Create Case bu
   const rdBody = appSrc.slice(rdStart, rdEnd);
   assert.ok(rdBody.includes('refreshNotificationsDrawer()'), 'Notification drawer must include single-endpoint reload button');
 });
+
+test('C++17 instrumenter, STL/pointer marshaling, trace builder & Lesson Player heap wiring', async () => {
+  const vm = await import('node:vm');
+  const cppWorkerSrc = readFileSync(join(process.cwd(), 'public/cpp-worker.js'), 'utf8');
+  const sandbox: Record<string, unknown> = {
+    self: {},
+    console,
+    performance: { now: () => 0 },
+    setTimeout,
+    clearTimeout,
+  };
+  sandbox.self = sandbox;
+  vm.runInNewContext(cppWorkerSrc, sandbox);
+  const exp = sandbox.__caCppTestExports as {
+    MAX_CPP_TRACE_STEPS: number;
+    parsePrimaryCppSignature: (code: string) => { retType: string; name: string; params: Array<{ type: string; name: string }> } | null;
+    instrumentCppSource: (code: string) => string;
+    jsValToCppLiteral: (val: unknown, cppType: string, spec?: Record<string, unknown> | null) => string;
+    buildCppTraceSteps: (raw: string, fn: string) => {
+      trace: Array<Record<string, unknown>>;
+      runtimeError: { name: string; message: string } | null;
+      resultMap: Map<number, { elapsedMs: number; actual: unknown }>;
+    };
+  };
+
+  assert.equal(exp.MAX_CPP_TRACE_STEPS, 1000);
+  assert.ok(!cppWorkerSrc.includes("'-fno-exceptions'"), 'clang -cc1 does not accept driver flag -fno-exceptions');
+  assert.ok(!cppWorkerSrc.includes("'-fexceptions'"), 'wasm-clang sysroot is built without C++ exceptions');
+  assert.ok(!cppWorkerSrc.includes('std::clock('), 'Generated C++ harness must not depend on WASI clock_time_get');
+  assert.ok(cppWorkerSrc.includes('AppCtor.prototype.clock_time_get'), 'Must polyfill wasi_unstable.clock_time_get for user C++ code');
+
+  // 1. Signature parsing for STL containers & pointers
+  const sig = exp.parsePrimaryCppSignature('std::vector<int> twoSum(std::vector<int> nums, int target) { return {}; }');
+  assert.ok(sig);
+  assert.equal(sig!.name, 'twoSum');
+  assert.equal(sig!.params.length, 2);
+  assert.equal(sig!.params[0].name, 'nums');
+
+  // 2. Single-line loops/branches auto-bracing, RAII frame, variable capture, return capture & delete tracking
+  const sampleCpp = [
+    'int solveA(std::vector<int> nums) {',
+    '  int acc = 0;',
+    '  for (int x : nums) acc += x;',
+    '  if (acc > 10) return acc;',
+    '  return 0;',
+    '}',
+  ].join('\n');
+  const inst = exp.instrumentCppSource(sampleCpp);
+  assert.ok(inst.includes('_CaFrame _ca_fr(1,"solveA"'), 'Must inject RAII frame guard');
+  assert.ok(inst.includes('{"acc",_ca_val(acc)}'), 'Must capture declared local variable acc');
+  assert.ok(inst.includes('{"x",_ca_val(x)}'), 'Must capture range-for variable x');
+  assert.ok(inst.includes('{"return",_ca_val(_ca_rv)}'), 'Must capture return value before exiting');
+  assert.ok(/for\s*\(int x : nums\)\s*\{/.test(inst), 'Must auto-brace single-line for loop');
+  assert.ok(/if\s*\(acc > 10\)\s*\{/.test(inst), 'Must auto-brace single-line if statement');
+
+  const delInst = exp.instrumentCppSource('void drop(ListNode* p) { delete p; }');
+  assert.ok(delInst.includes('_ca_free(p)'), 'Must rewrite delete ptr to tracked _ca_free(ptr)');
+
+  // 3. Input marshaling for TreeNode*, ListNode* cycle/dll, vector<bool>, 2D matrix
+  assert.ok(exp.jsValToCppLiteral(null, 'ListNode*', { cycleValues: [1, 2] }).includes('_ca_make_cycle'));
+  assert.ok(exp.jsValToCppLiteral(null, 'ListNode*', { dllValues: [1, 2, 3] }).includes('_ca_make_dll'));
+  assert.ok(exp.jsValToCppLiteral(null, 'TreeNode*', { treeDepth: 5 }).includes('_ca_make_skewed_tree(5)'));
+  assert.equal(exp.jsValToCppLiteral([true, false], 'std::vector<bool>'), 'std::vector<bool>{true, false}');
+
+  // 4. Trace builder computes real diffs, index-pin rawValue, callStack frames, heap reachability & leaks
+  const fakeOutput = [
+    '__CA_TEST__0__1.25__[0,1]',
+    '__CA_STEP__{"line":2,"fn":"solve","stack":[{"id":1,"fn":"solve","line":2,"vars":{"i":{"k":"prim","t":"int","v":0,"s":"0"},"head":{"k":"ptr","t":"ListNode*","ref":"0x10","s":"0x10"}}}],"heap":[{"id":"0x10","kind":"ListNode","val":10,"next":"0x20","prev":""},{"id":"0x20","kind":"ListNode","val":20,"next":"","prev":""}],"freed":[]}',
+    '__CA_STEP__{"line":4,"fn":"solve","stack":[{"id":1,"fn":"solve","line":4,"vars":{"i":{"k":"prim","t":"int","v":1,"s":"1"},"head":{"k":"ptr","t":"ListNode*","ref":"0x10","s":"0x10"}}}],"heap":[{"id":"0x10","kind":"ListNode","val":10,"next":"","prev":""},{"id":"0x20","kind":"ListNode","val":20,"next":"","prev":""}],"freed":[]}',
+  ].join('\n');
+  const built = exp.buildCppTraceSteps(fakeOutput, 'solve');
+  assert.equal(built.resultMap.get(0)?.elapsedMs, 1.25);
+  assert.equal(built.trace.length, 2);
+  const step1Vars = built.trace[1].variables as Array<{ name: string; rawValue?: unknown; mutated?: boolean; prevValue?: string }>;
+  const iVar = step1Vars.find((v) => v.name === 'i');
+  assert.equal(iVar?.rawValue, 1);
+  assert.equal(iVar?.mutated, true);
+  assert.equal(iVar?.prevValue, '0');
+  assert.equal(built.trace[0].isLeaked, false);
+  assert.equal(built.trace[1].isLeaked, true);
+  assert.deepEqual(built.trace[1].leakedAddresses, ['0x20']);
+
+  // 5. Lesson Player uses renderHeapSvg (not broken renderHeapGraph) and has playback controls
+  const appSrc = readFileSync(join(process.cwd(), 'public/app.js'), 'utf8');
+  assert.ok(!appSrc.includes('renderHeapGraph'), 'Broken renderHeapGraph call must be replaced with renderHeapSvg');
+  assert.ok(appSrc.includes('toggleLessonPlayback'), 'Lesson Player must include full playback controls');
+});
+
+test('JS/TS and Python tracers capture function return values, top-level variables, and visualizer schemas', () => {
+  const workerSrc = readFileSync(join(process.cwd(), 'public/worker.js'), 'utf8');
+  assert.ok(workerSrc.includes('__ca_return('), 'JS/TS instrumenter must emit __ca_return to capture return values in the function frame');
+  assert.ok(workerSrc.includes('const topLevelScope = new Map();'), 'JS/TS instrumenter must track top-level variables declared in the editor');
+  assert.ok(workerSrc.includes('items_to_record.append(("return", arg, "local"))'), 'Python sys.settrace must record return values on return events');
+  assert.ok(workerSrc.includes('_collect_user_globals'), 'Python tracer must capture module-level user variables');
+  assert.ok(workerSrc.includes('"setItems": set_items'), 'Python set snapshots must match visualizer.js setItems schema');
+  assert.ok(workerSrc.includes('"items": items'), 'Python list/tuple snapshots must match visualizer.js items schema');
+});

@@ -1610,6 +1610,7 @@
       entry.traceDecorations = entry.editor.deltaDecorations(entry.traceDecorations || [], []);
       return;
     }
+    entry.editor.updateOptions({ glyphMargin: true });
     entry.traceDecorations = entry.editor.deltaDecorations(entry.traceDecorations || [], [
       {
         range: new monaco.Range(lineNum, 1, lineNum, 1),
@@ -1621,6 +1622,9 @@
         },
       },
     ]);
+    try {
+      entry.editor.revealLineInCenterIfOutsideViewport(lineNum);
+    } catch {}
   }
 
   // Contextual Run (Ctrl+`) and Submit (Ctrl+Shift+`) dispatcher across all editor pages
@@ -1797,7 +1801,15 @@
   }
 
   function mountElement(monaco, el, isViewerOnly = false) {
-    if (!el || el.dataset.caIdeMounted === 'true') return;
+    if (!el) return;
+    if (el.dataset.caIdeMounted === 'true') {
+      const existing = el.id ? state.instances.get(el.id) : null;
+      if (existing) {
+        const nextTraceLine = Number(el.dataset.caTraceLine || 0);
+        if (nextTraceLine > 0) applyTraceLineDecoration(monaco, existing, nextTraceLine);
+      }
+      return;
+    }
     const id = el.id || `ca-ide-${Math.random().toString(36).slice(2, 9)}`;
     if (!el.id) el.id = id;
     disposeInstance(id);
