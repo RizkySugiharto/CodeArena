@@ -1,6 +1,6 @@
 import { betterAuth } from 'better-auth';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import { getEnv } from './env.js';
 import { getDb, schema } from './db/index.js';
@@ -92,6 +92,49 @@ function createBetterAuthInstance() {
                   publicProfile: true,
                 })
                 .onConflictDoNothing();
+
+              // Auto-bind any pre-created email invites to this newly registered user
+              const normalizedEmail = createdUser.email.trim().toLowerCase();
+              const pendingEmailInvites = await db
+                .select({
+                  id: schema.caseInvites.id,
+                  caseId: schema.caseInvites.caseId,
+                  caseTitle: schema.cases.title,
+                  creatorHandle: schema.cases.creatorHandle,
+                })
+                .from(schema.caseInvites)
+                .innerJoin(schema.cases, eq(schema.caseInvites.caseId, schema.cases.id))
+                .where(
+                  and(
+                    sql`lower(${schema.caseInvites.inviteeEmail}) = ${normalizedEmail}`,
+                    isNull(schema.caseInvites.inviteeUserId),
+                    eq(schema.caseInvites.status, 'PENDING')
+                  )
+                );
+
+              for (const inv of pendingEmailInvites) {
+                await db
+                  .update(schema.caseInvites)
+                  .set({
+                    inviteeUserId: createdUser.id,
+                    inviteeHandle: handle,
+                  })
+                  .where(eq(schema.caseInvites.id, inv.id));
+
+                await db.insert(schema.notifications).values({
+                  id: `notif_${nanoid(10)}`,
+                  userId: createdUser.id,
+                  type: 'PRIVATE CASE INVITE',
+                  color: 'text-cyan-stack',
+                  border: 'border-indigo-signal',
+                  text: `${inv.creatorHandle} invited you to solve private case "${inv.caseTitle}".`,
+                  actionLabel: 'Accept',
+                  targetPage: 'case-overview',
+                  targetCaseId: inv.caseId,
+                  inviteId: inv.id,
+                  unread: true,
+                });
+              }
             },
           },
         },

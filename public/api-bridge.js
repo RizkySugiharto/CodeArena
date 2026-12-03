@@ -945,31 +945,123 @@
     }
   }
 
-  // Lazy-load notifications ONLY when user opens the notification drawer
+  // Lazy-load notifications ONLY when user opens the notification drawer + single-endpoint refresh
   let notificationsLoadedOnce = false;
+  let notificationsRefreshing = false;
+
+  function formatNotificationRow(n) {
+    return {
+      ...n,
+      time: n.createdAt
+        ? new Date(n.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        : 'Just now',
+    };
+  }
+
   const origRenderDrawer = window.renderDrawer;
   window.renderDrawer = function () {
-    if (state.drawerOpen && db.session?.signedIn && !notificationsLoadedOnce) {
+    if (state.drawerOpen && db.session?.signedIn && !notificationsLoadedOnce && !notificationsRefreshing) {
       notificationsLoadedOnce = true;
-      API.listNotificationsPage({ limit: 20, offset: 0 })
-        .then((res) => {
-          if (Array.isArray(res.notifications)) {
-            db.notifications = res.notifications.map((n) => ({
-              ...n,
-              time: n.createdAt
-                ? new Date(n.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-                : 'Just now',
-            }));
-            state.unreadNotificationsCount = db.notifications.filter((n) => n.unread).length;
-            if (typeof origRenderDrawer === 'function') origRenderDrawer();
-            renderApp();
-          }
-        })
-        .catch(() => {
-          notificationsLoadedOnce = false;
-        });
+      window.refreshNotificationsDrawer({ silentToast: true });
     }
     if (typeof origRenderDrawer === 'function') origRenderDrawer();
+  };
+
+  window.refreshNotificationsDrawer = async function (opts = {}) {
+    if (!db.session?.signedIn || notificationsRefreshing) return;
+    notificationsRefreshing = true;
+    state.drawerRefreshing = true;
+    if (typeof origRenderDrawer === 'function') origRenderDrawer();
+    state.drawerError = null;
+    try {
+      const res = await API.refreshNotifications();
+      if (Array.isArray(res.notifications)) {
+        db.notifications = res.notifications.map(formatNotificationRow);
+      }
+      state.unreadNotificationsCount =
+        typeof res.unreadCount === 'number'
+          ? res.unreadCount
+          : db.notifications.filter((n) => n.unread).length;
+      notificationsLoadedOnce = true;
+    } catch (err) {
+      notificationsLoadedOnce = false;
+      state.drawerError = 'Sorry, we could not load notifications right now.';
+      if (!opts.silentToast) {
+        showToast('Could not reload notifications. Please try again.');
+      }
+    } finally {
+      notificationsRefreshing = false;
+      state.drawerRefreshing = false;
+      if (typeof origRenderDrawer === 'function') origRenderDrawer();
+      renderApp();
+    }
+  };
+
+  window.markNotificationReadAndOpen = async function (notifId, targetCaseId, targetPage) {
+    const item = (db.notifications || []).find((n) => n.id === notifId);
+    if (item && item.unread) {
+      item.unread = false;
+      state.unreadNotificationsCount = Math.max(0, (state.unreadNotificationsCount || 1) - 1);
+      await API.markNotificationRead(notifId).catch(() => {});
+    }
+    state.drawerOpen = false;
+    if (typeof origRenderDrawer === 'function') origRenderDrawer();
+    if (targetCaseId) openCaseOverview(targetCaseId);
+    else navigate(targetPage || 'cases');
+  };
+
+  window.respondToCaseInvite = async function (inviteId, action, opts = {}) {
+    if (!inviteId || !db.session?.signedIn) return;
+    try {
+      const res = await API.respondCaseInvite(inviteId, action);
+      db.notifications = (db.notifications || []).map((n) =>
+        n.inviteId === inviteId ? { ...n, unread: false, inviteStatus: res.status } : n
+      );
+      if (typeof res.unreadCount === 'number') {
+        state.unreadNotificationsCount = res.unreadCount;
+      }
+      if (CURRENT_PAGE === 'cases' && state.casesTabKey === 'invited') {
+        if (action === 'DECLINE') {
+          db.cases = db.cases.filter((c) => c.invite?.id !== inviteId);
+          caLazy.stores.cases.items = db.cases;
+          caLazy.stores.cases.total = Math.max(0, (caLazy.stores.cases.total || 1) - 1);
+          if (state.casesTabCounts) {
+            state.casesTabCounts.invited = Math.max(0, (state.casesTabCounts.invited || 1) - 1);
+          }
+        } else {
+          db.cases = db.cases.map((c) =>
+            c.invite?.id === inviteId ? { ...c, invite: { ...c.invite, status: 'ACCEPTED' } } : c
+          );
+          caLazy.stores.cases.items = db.cases;
+        }
+      }
+      if (state.privateCaseGate && state.privateCaseGate.pendingInvite?.id === inviteId) {
+        if (action === 'ACCEPT' && res.caseId) {
+          state.privateCaseGate = null;
+          showToast('Private invite accepted! Unlocking case...');
+          if (CURRENT_PAGE === 'arena') {
+            goTo(`/arena?case=${encodeURIComponent(res.caseId)}`);
+          } else {
+            goTo(`/case-overview?id=${encodeURIComponent(res.caseId)}`);
+          }
+          return;
+        } else {
+          showToast('Invite declined.');
+          goTo('/cases?tab=invited');
+          return;
+        }
+      }
+      showToast(action === 'ACCEPT' ? 'Private invite accepted ✓' : 'Invite declined');
+      if (typeof origRenderDrawer === 'function') origRenderDrawer();
+      renderApp();
+      if (opts.openOnAccept && action === 'ACCEPT' && res.caseId) {
+        state.drawerOpen = false;
+        if (typeof origRenderDrawer === 'function') origRenderDrawer();
+        openCaseOverview(res.caseId);
+      }
+    } catch (err) {
+      showToast(err?.message || 'Could not update invite status.');
+    }
   };
 
   // ==========================================================================
@@ -1005,10 +1097,25 @@
       st.loaded = true;
     },
 
+    _casesAbortCtrl: null,
+    _casesReqSeq: 0,
+
     async fetchPage(key, { reset = false } = {}) {
       const st = this.stores[key];
-      if (!st || st.loading) return;
+      if (!st) return;
+      if (key !== 'cases' && st.loading) return;
       if (!reset && st.loaded && !st.hasMore) return;
+
+      let reqSeq = 0;
+      let signal;
+      if (key === 'cases') {
+        if (this._casesAbortCtrl) {
+          try { this._casesAbortCtrl.abort(); } catch {}
+        }
+        this._casesAbortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        signal = this._casesAbortCtrl ? this._casesAbortCtrl.signal : undefined;
+        reqSeq = ++this._casesReqSeq;
+      }
 
       st.loading = true;
       const offset = reset ? 0 : st.nextOffset;
@@ -1022,13 +1129,24 @@
       try {
         let res;
         if (key === 'cases') {
-          res = await API.listCasesPage({
-            limit: st.limit,
-            offset,
-            search: state.casesSearch || '',
-            difficulty: state.casesDifficulty || 'All',
-            status: state.casesStatus || 'All',
-          });
+          res = await API.listCasesPage(
+            {
+              tab: state.casesTabKey || 'all',
+              limit: st.limit,
+              offset,
+              q: state.casesSearch || '',
+              difficulty: state.casesDifficulty || 'All',
+              status: state.casesStatus || 'All',
+              language: state.casesLanguage || 'All',
+              sort: state.casesSort && state.casesSort !== 'Recommended' ? state.casesSort : '',
+            },
+            { signal, noCache: true }
+          );
+          if (reqSeq !== this._casesReqSeq) return;
+          state.casesLoadError = null;
+          state.pageLoadError = null;
+          if (res?.tabCounts) state.casesTabCounts = res.tabCounts;
+          state.casesAuthRequired = Boolean(res?.authRequired);
         } else if (key === 'lessons') {
           res = await API.listLessonsPage({
             limit: st.limit,
@@ -1040,9 +1158,11 @@
           res = await API.listPartyHistory({ limit: st.limit, offset });
         } else if (key === 'partyCaseSelector') {
           res = await API.listCasesPage({
+            tab: 'all',
+            visibility: 'PUBLIC',
             limit: st.limit,
             offset,
-            search: state.partyCaseModalSearch || '',
+            q: state.partyCaseModalSearch || '',
             difficulty: state.partyCaseModalDiff || 'All',
             sort: state.partyCaseModalSort || 'Newest',
           });
@@ -1096,8 +1216,25 @@
           }
         }
       } catch (err) {
+        if (err && err.name === 'AbortError') return;
         console.warn(`[caLazy:${key}]`, err?.message || err);
+        if (key === 'cases') {
+          if (reset) {
+            st.items = [];
+            st.total = 0;
+            st.hasMore = false;
+            db.cases = [];
+          }
+          state.casesLoadError = 'Sorry, we could not load cases right now. Please try again.';
+        } else if (key === 'lessons' && reset) {
+          st.items = [];
+          st.total = 0;
+          st.hasMore = false;
+          db.lessons = [];
+          state.pageLoadError = { message: 'Sorry, we could not load lessons right now. Please try again.' };
+        }
       } finally {
+        if (key === 'cases' && reqSeq !== this._casesReqSeq) return;
         st.loading = false;
         if (key.includes('Modal') || key === 'partyCaseSelector') renderModal();
         else renderApp();
@@ -1184,8 +1321,22 @@
   // ==========================================================================
   // Per-Page 1-Call BFF Data Bootloader
   // ==========================================================================
+  window.retryCurrentPageLoad = function () {
+    state.pageLoadError = null;
+    state.casesLoadError = null;
+    loadPageDataDirectly();
+  };
+
   async function loadPageDataDirectly() {
     state.page = CURRENT_PAGE;
+    state.pageLoadError = null;
+    state.casesLoadError = null;
+    // Never show local mockup records when live API data has not loaded or errors out
+    db.cases = [];
+    db.lessons = [];
+    db.notifications = [];
+    db.invites = [];
+    state.recommendedCase = null;
 
     try {
       if (CURRENT_PAGE === 'landing') {
@@ -1196,14 +1347,49 @@
         if (res.counts) state.catalogCounts = res.counts;
 
       } else if (CURRENT_PAGE === 'cases') {
-        const [res, inviteRes] = await Promise.all([
-          API.getPageCases({ limit: 20, offset: 0 }),
-          API.listReceivedInvites().catch(() => ({ cases: [], count: 0 })),
-        ]);
-        applySessionBundle(res.session);
+        const validTabs = {
+          all: 'All Public Cases',
+          'crime-scene': 'Crime Scene Specials',
+          'in-progress': 'In Progress',
+          invited: 'Invited to Me',
+          created: 'My Created',
+        };
+        const rawTab = (URL_PARAMS.get('tab') || 'all').toLowerCase();
+        const activeTabKey = validTabs[rawTab] ? rawTab : 'all';
+        state.casesTabKey = activeTabKey;
+        state.casesTab = validTabs[activeTabKey];
+        const urlLang = (URL_PARAMS.get('language') || '').toLowerCase();
+        if (['javascript', 'typescript', 'python', 'cpp'].includes(urlLang)) {
+          state.casesLanguage = urlLang;
+        }
+        const urlQ = URL_PARAMS.get('q') || '';
+        if (urlQ) state.casesSearch = urlQ;
+
+        const res = await API.listCasesPage(
+          {
+            tab: activeTabKey,
+            include: 'bootstrap',
+            limit: 20,
+            offset: 0,
+            q: state.casesSearch || '',
+            difficulty: state.casesDifficulty || 'All',
+            status: state.casesStatus || 'All',
+            language: state.casesLanguage || 'All',
+          },
+          { noCache: true }
+        );
+        if (res.session) applySessionBundle(res.session);
+        state.casesTabCounts = res.tabCounts || {
+          all: 0,
+          'crime-scene': 0,
+          'in-progress': 0,
+          invited: 0,
+          created: 0,
+        };
+        state.casesAuthRequired = Boolean(res.authRequired);
+        if (res.recommendedCase) state.recommendedCase = res.recommendedCase;
         caLazy.seed('cases', res);
         db.cases = caLazy.stores.cases.items;
-        db.invitedCases = Array.isArray(inviteRes?.cases) ? inviteRes.cases : [];
 
       } else if (CURRENT_PAGE === 'lessons-list') {
         const res = await API.getPageLessons({ limit: 20, offset: 0 });
@@ -1243,6 +1429,16 @@
           db.invites = Array.isArray(res.invites) ? res.invites : [];
           const sub = URL_PARAMS.get('sub');
           if (sub) state.studioSubPage = sub;
+          const invCaseId = URL_PARAMS.get('caseId');
+          if (sub === 'invites') {
+            const firstPrivate =
+              (invCaseId && db.cases.find((c) => c.id === invCaseId)) ||
+              db.cases.find((c) => c.visibility === 'PRIVATE') ||
+              db.cases[0];
+            if (firstPrivate) {
+              await window.openManageInvitesForCase(firstPrivate.id, { skipNav: true });
+            }
+          }
         } catch (err) {
           if (err && err.status === 401) {
             goTo('/login');
@@ -1382,7 +1578,9 @@
       } else {
         const isSignedIn = await loadSessionFromApi();
         if (isSignedIn && CURRENT_PAGE === 'auth') {
-          goTo('/stats');
+          const rawNext = URL_PARAMS.get('next');
+          const safeNext = rawNext && rawNext.startsWith('/') && !rawNext.startsWith('//') ? rawNext : '/stats';
+          goTo(safeNext);
           return;
         }
         if (!isSignedIn && PROTECTED_ROUTES.includes(CURRENT_PAGE)) {
@@ -1390,15 +1588,37 @@
           return;
         }
 
-        if (CURRENT_PAGE === 'case-overview' || CURRENT_PAGE === 'case-results') {
+        if (CURRENT_PAGE === 'invite-gate') {
+          const codeParam = (URL_PARAMS.get('code') || '').trim().toUpperCase();
+          state.inviteGateCode = codeParam;
+          if (codeParam) {
+            await window.previewInviteCodeAction(codeParam);
+          } else {
+            state.inviteGateState = { status: 'IDLE', preview: null, error: '' };
+          }
+        } else if (CURRENT_PAGE === 'case-overview' || CURRENT_PAGE === 'case-results') {
+          state.privateCaseGate = null;
           const id = URL_PARAMS.get('id') || URL_PARAMS.get('case');
           if (id) {
-            const { case: item } = await API.getCase(id);
-            if (item) {
-              const idx = db.cases.findIndex((c) => c.id === item.id);
-              if (idx >= 0) db.cases[idx] = item;
-              else db.cases.unshift(item);
-              state.activeCaseId = item.id;
+            try {
+              const { case: item } = await API.getCase(id);
+              if (item) {
+                const idx = db.cases.findIndex((c) => c.id === item.id);
+                if (idx >= 0) db.cases[idx] = item;
+                else db.cases.unshift(item);
+                state.activeCaseId = item.id;
+              }
+            } catch (err) {
+              if (err && err.status === 401) {
+                const nextUrl = `${window.location.pathname}${window.location.search}`;
+                goTo(`/login?next=${encodeURIComponent(nextUrl)}`);
+                return;
+              }
+              if (err && err.status === 403) {
+                state.privateCaseGate = err.payload || { code: 'PRIVATE_FORBIDDEN', error: err.message };
+              } else {
+                throw err;
+              }
             }
           } else {
             const res = await API.listCasesPage({ limit: 1, offset: 0 });
@@ -1430,8 +1650,24 @@
           const langParam = URL_PARAMS.get('lang');
           state.arenaMode = mode;
 
+          state.privateCaseGate = null;
           if (caseId) {
-            const { case: item } = await API.getCase(caseId);
+            let item = null;
+            try {
+              const res = await API.getCase(caseId);
+              item = res && res.case ? res.case : null;
+            } catch (err) {
+              if (err && err.status === 401) {
+                const nextUrl = `${window.location.pathname}${window.location.search}`;
+                goTo(`/login?next=${encodeURIComponent(nextUrl)}`);
+                return;
+              }
+              if (err && err.status === 403) {
+                state.privateCaseGate = err.payload || { code: 'PRIVATE_FORBIDDEN', error: err.message };
+              } else {
+                throw err;
+              }
+            }
             if (item) {
               if (langParam && Array.isArray(item.availableLanguages) && item.availableLanguages.includes(langParam)) {
                 item.activeLanguage = langParam;
@@ -1459,7 +1695,7 @@
               state.partyMatchRemainingSec = remainingSec;
             }
           }
-          const active = getActiveCase();
+          const active = !state.privateCaseGate ? getActiveCase() : null;
           if (active) {
             ensureIdeHistory(active);
             state.vizSelectedTestId = active.tests && active.tests[0] ? active.tests[0].id : 'custom';
@@ -1554,8 +1790,31 @@
         }
       }
     } catch (err) {
-      console.warn('[CodeArena MPA] Data load error:', err.message);
-      showToast('Backend sync notice: ' + err.message);
+      console.warn('[CodeArena MPA] Data load error:', err?.message || err);
+      const friendlyMsg =
+        err && err.status === 404
+          ? 'The requested resource could not be found.'
+          : err && err.status === 403
+          ? (err.message || 'You do not have permission to view this resource.')
+          : 'Sorry, we could not load data from the server right now. Please try again.';
+      state.pageLoadError = {
+        message: friendlyMsg,
+        status: err?.status || 500,
+      };
+      if (CURRENT_PAGE === 'cases') {
+        state.casesLoadError = friendlyMsg;
+        state.recommendedCase = null;
+        caLazy.stores.cases.items = [];
+        caLazy.stores.cases.total = 0;
+        caLazy.stores.cases.hasMore = false;
+        db.cases = [];
+      } else if (CURRENT_PAGE === 'lessons-list') {
+        caLazy.stores.lessons.items = [];
+        caLazy.stores.lessons.total = 0;
+        caLazy.stores.lessons.hasMore = false;
+        db.lessons = [];
+      }
+      showToast(friendlyMsg);
     }
 
     renderApp();
@@ -1668,9 +1927,11 @@
       if (otherBtn) otherBtn.disabled = true;
       try {
         showToast('Redirecting to Google OAuth 2.0...');
-        const res = await API.signInWithGoogle('/cases');
+        const rawNext = URL_PARAMS.get('next') || '/cases';
+        const safeNext = rawNext.startsWith('/') && !rawNext.startsWith('//') ? rawNext : '/cases';
+        const res = await API.signInWithGoogle(safeNext);
         if (res && res.url) window.location.href = res.url;
-        else goTo('/cases');
+        else goTo(safeNext);
       } catch (err) {
         if (otherBtn) otherBtn.disabled = false;
         if (err && err.code !== 'DUPLICATE_REQUEST') {
@@ -1690,9 +1951,11 @@
       if (otherBtn) otherBtn.disabled = true;
       try {
         showToast('Redirecting to GitHub OAuth 2.0...');
-        const res = await API.signInWithGithub('/cases');
+        const rawNext = URL_PARAMS.get('next') || '/cases';
+        const safeNext = rawNext.startsWith('/') && !rawNext.startsWith('//') ? rawNext : '/cases';
+        const res = await API.signInWithGithub(safeNext);
         if (res && res.url) window.location.href = res.url;
-        else goTo('/cases');
+        else goTo(safeNext);
       } catch (err) {
         if (otherBtn) otherBtn.disabled = false;
         if (err && err.code !== 'DUPLICATE_REQUEST') {
@@ -2649,14 +2912,230 @@
     }
   };
 
-  // Invites -> Direct API
-  const origSendInvite = window.sendUserInvite;
-  window.sendUserInvite = async function () {
-    const raw = (state.inviteInput || '').trim();
-    if (typeof origSendInvite === 'function') origSendInvite();
-    const targetCase = db.cases.find((c) => c.visibility === 'PRIVATE') || db.cases[0];
-    if (raw && targetCase && db.session?.signedIn) {
-      await API.inviteToCase(targetCase.id, raw, 'Solver').catch(() => {});
+  // ==========================================================================
+  // Cases Tab Navigation (URL ?tab= sync + 1 SQL-filtered request)
+  // ==========================================================================
+  const CASES_TAB_LABELS = {
+    all: 'All Public Cases',
+    'crime-scene': 'Crime Scene Specials',
+    'in-progress': 'In Progress',
+    invited: 'Invited to Me',
+    created: 'My Created',
+  };
+
+  window.selectCasesTab = function (tabKey) {
+    const key = CASES_TAB_LABELS[tabKey] ? tabKey : 'all';
+    state.casesTabKey = key;
+    state.casesTab = CASES_TAB_LABELS[key];
+    if (window.location.pathname === '/cases') {
+      const qs = new URLSearchParams(window.location.search);
+      if (key === 'all') qs.delete('tab');
+      else qs.set('tab', key);
+      const nextUrl = qs.toString() ? `/cases?${qs.toString()}` : '/cases';
+      window.history.replaceState({}, '', nextUrl);
+    }
+    caLazy.fetchPage('cases', { reset: true });
+  };
+
+  // ==========================================================================
+  // Production Private Invite Gate (/invite?code=...) Controllers
+  // ==========================================================================
+  window.previewInviteCodeAction = async function (rawCode) {
+    const code = String(rawCode !== undefined ? rawCode : state.inviteGateCode || '')
+      .trim()
+      .toUpperCase();
+    state.inviteGateCode = code;
+    if (!code) {
+      state.inviteGateState = { status: 'IDLE', preview: null, error: 'Enter an invite code to preview.' };
+      renderApp();
+      return;
+    }
+    if (window.location.pathname === '/invite') {
+      window.history.replaceState({}, '', `/invite?code=${encodeURIComponent(code)}`);
+    }
+    state.inviteGateState = { status: 'LOADING', preview: null, error: '' };
+    renderApp();
+    try {
+      const res = await API.previewInviteCode(code);
+      state.inviteGateState = {
+        status: res.status || 'VALID',
+        valid: Boolean(res.valid),
+        requiresAuth: Boolean(res.requiresAuth),
+        preview: res.preview || null,
+        error: '',
+      };
+    } catch (err) {
+      state.inviteGateState = {
+        status: err?.payload?.status || 'INVALID',
+        valid: false,
+        requiresAuth: !db.session?.signedIn,
+        preview: null,
+        error: err?.message || 'Invite code not found or inactive.',
+      };
+    }
+    renderApp();
+  };
+
+  window.acceptInviteCodeAction = async function (rawCode) {
+    const code = String(rawCode !== undefined ? rawCode : state.inviteGateCode || '')
+      .trim()
+      .toUpperCase();
+    if (!code) {
+      showToast('Enter a valid invite code first.');
+      return;
+    }
+    if (!db.session?.signedIn) {
+      goTo(`/login?next=${encodeURIComponent(`/invite?code=${encodeURIComponent(code)}`)}`);
+      return;
+    }
+    try {
+      const res = await API.joinCaseByCode(code);
+      showToast(res.alreadyJoined ? 'You already have access — opening case ✓' : `Joined "${res.title}" ✓`);
+      goTo(`/case-overview?id=${encodeURIComponent(res.caseId)}`);
+    } catch (err) {
+      state.inviteGateState = {
+        ...(state.inviteGateState || {}),
+        status: err?.payload?.status || 'INVALID',
+        valid: false,
+        error: err?.message || 'Could not redeem invite code.',
+      };
+      showToast(err?.message || 'Could not redeem invite code.');
+      renderApp();
+    }
+  };
+
+  // ==========================================================================
+  // Production Studio Manage Invites Controllers
+  // ==========================================================================
+  function toLocalDatetimeInputValue(isoStr) {
+    if (!isoStr) return '';
+    const d = new Date(isoStr);
+    if (Number.isNaN(d.getTime())) return '';
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  window.openManageInvitesForCase = async function (caseId, opts = {}) {
+    if (!db.session?.signedIn) {
+      goTo('/login');
+      return;
+    }
+    state.manageInvitesCaseId = caseId;
+    state.manageInvitesLoading = true;
+    state.studioSubPage = 'invites';
+    if (!opts.skipNav && CURRENT_PAGE === 'studio') {
+      window.history.replaceState({}, '', `/studio?sub=invites&caseId=${encodeURIComponent(caseId)}`);
+    }
+    renderApp();
+    try {
+      const res = await API.getCaseInvites(caseId);
+      state.manageInvitesCase = res.case || null;
+      state.manageInvitesList = Array.isArray(res.invites) ? res.invites : [];
+      state.manageInvitesExpiresAt = toLocalDatetimeInputValue(res.case?.inviteExpiresAt);
+      state.manageInvitesMaxUses =
+        res.case?.inviteMaxUses !== null && res.case?.inviteMaxUses !== undefined
+          ? String(res.case.inviteMaxUses)
+          : '';
+    } catch (err) {
+      showToast(err?.message || 'Failed to load case invites.');
+    } finally {
+      state.manageInvitesLoading = false;
+      renderApp();
+    }
+  };
+
+  window.sendUserInvite = async function (explicitTarget, explicitRole) {
+    const raw = String(explicitTarget !== undefined ? explicitTarget : state.inviteInput || '').trim();
+    const role = explicitRole || state.inviteRole || 'Solver';
+    const caseId =
+      state.manageInvitesCaseId ||
+      state.manageInvitesCase?.id ||
+      (db.cases.find((c) => c.visibility === 'PRIVATE') || db.cases[0])?.id;
+
+    if (!raw) {
+      showToast('Enter a @handle or email address.');
+      return;
+    }
+    if (!caseId || !db.session?.signedIn) {
+      showToast('Select a private case first.');
+      return;
+    }
+
+    try {
+      const res = await API.inviteToCase(caseId, raw, role);
+      if (explicitTarget === undefined) state.inviteInput = '';
+      showToast(
+        res.pendingRegistration
+          ? `Pre-invite saved for ${raw} (auto-unlocks when they sign up) ✓`
+          : `Invite sent to ${res.invite?.handle || raw} ✓`
+      );
+      await window.openManageInvitesForCase(caseId, { skipNav: true });
+    } catch (err) {
+      showToast(err?.message || 'Failed to send invite.');
+    }
+  };
+
+  window.revokeUserInvite = async function (inviteId) {
+    const caseId = state.manageInvitesCaseId || state.manageInvitesCase?.id;
+    if (!caseId || !inviteId || !db.session?.signedIn) return;
+    try {
+      await API.revokeInvite(caseId, inviteId);
+      showToast('Invite access revoked.');
+      await window.openManageInvitesForCase(caseId, { skipNav: true });
+    } catch (err) {
+      showToast(err?.message || 'Failed to revoke invite.');
+    }
+  };
+
+  window.rotateCaseInviteCode = async function () {
+    const caseId = state.manageInvitesCaseId || state.manageInvitesCase?.id;
+    if (!caseId || !db.session?.signedIn) return;
+    try {
+      const res = await API.updateCaseInviteSettings(caseId, { rotateCode: true });
+      if (res.settings && state.manageInvitesCase) {
+        state.manageInvitesCase = { ...state.manageInvitesCase, ...res.settings };
+      }
+      db.cases = db.cases.map((c) => (c.id === caseId ? { ...c, ...res.settings } : c));
+      showToast(`Rotated invite code to ${res.settings?.inviteCode} (uses reset to 0) ✓`);
+      renderApp();
+    } catch (err) {
+      showToast(err?.message || 'Failed to rotate invite code.');
+    }
+  };
+
+  window.saveCaseInviteSettings = async function () {
+    const caseId = state.manageInvitesCaseId || state.manageInvitesCase?.id;
+    if (!caseId || !db.session?.signedIn) return;
+    const rawExp = (state.manageInvitesExpiresAt || '').trim();
+    const rawMax = String(state.manageInvitesMaxUses || '').trim();
+    let inviteExpiresAt = null;
+    if (rawExp) {
+      const d = new Date(rawExp);
+      if (Number.isNaN(d.getTime())) {
+        showToast('Invalid expiration date/time.');
+        return;
+      }
+      inviteExpiresAt = d.toISOString();
+    }
+    let inviteMaxUses = null;
+    if (rawMax) {
+      const parsed = Number(rawMax);
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 1000) {
+        showToast('Max uses must be a whole number between 1 and 1000.');
+        return;
+      }
+      inviteMaxUses = parsed;
+    }
+    try {
+      const res = await API.updateCaseInviteSettings(caseId, { inviteExpiresAt, inviteMaxUses });
+      if (res.settings && state.manageInvitesCase) {
+        state.manageInvitesCase = { ...state.manageInvitesCase, ...res.settings };
+      }
+      db.cases = db.cases.map((c) => (c.id === caseId ? { ...c, ...res.settings } : c));
+      showToast('Invite link policy updated ✓');
+      renderApp();
+    } catch (err) {
+      showToast(err?.message || 'Failed to update invite settings.');
     }
   };
 

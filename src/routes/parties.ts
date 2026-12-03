@@ -350,6 +350,20 @@ partiesRoutes.post('/', requireAuth, zValidator('json', createPartySchema), asyn
   if (!caseId) {
     return c.json({ error: 'Selecting a case is required to create a party room.' }, 400);
   }
+  const [selectedCaseRow] = await db
+    .select({ id: schema.cases.id, visibility: schema.cases.visibility })
+    .from(schema.cases)
+    .where(eq(schema.cases.id, caseId))
+    .limit(1);
+  if (!selectedCaseRow) {
+    return c.json({ error: 'Selected case not found.' }, 404);
+  }
+  if (selectedCaseRow.visibility !== 'PUBLIC') {
+    return c.json(
+      { error: 'Private cases cannot be selected for open Party rooms. Please choose a Public case.' },
+      403
+    );
+  }
   const mode = body?.mode || '3v3';
   const timerMinutes = body?.timerMinutes || 20;
   const language = await resolveValidLanguageForCase(caseId, body?.language);
@@ -569,6 +583,22 @@ partiesRoutes.patch('/:code', requireAuth, zValidator('json', updatePartySchema)
   }
 
   const nextCaseId = body.caseId !== undefined ? body.caseId : party.caseId;
+  if (body.caseId !== undefined && body.caseId !== null) {
+    const [selectedCaseRow] = await db
+      .select({ id: schema.cases.id, visibility: schema.cases.visibility })
+      .from(schema.cases)
+      .where(eq(schema.cases.id, body.caseId))
+      .limit(1);
+    if (!selectedCaseRow) {
+      return c.json({ error: 'Selected case not found.' }, 404);
+    }
+    if (selectedCaseRow.visibility !== 'PUBLIC') {
+      return c.json(
+        { error: 'Private cases cannot be selected for open Party rooms. Please choose a Public case.' },
+        403
+      );
+    }
+  }
   const nextLanguage = await resolveValidLanguageForCase(
     nextCaseId,
     body.language ?? (party.language as SupportedLanguage)

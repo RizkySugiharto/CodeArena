@@ -191,8 +191,9 @@
       invalidateSwrCache();
     }
 
-    // 1. Short-TTL SWR cache for read-heavy GET endpoints (unless caller passes noCache: true)
-    if (method === 'GET' && !options.noCache && isCacheableGetPath(path)) {
+    const hasSignal = Boolean(options.signal);
+    // 1. Short-TTL SWR cache for read-heavy GET endpoints (unless caller passes noCache or AbortSignal)
+    if (method === 'GET' && !options.noCache && !hasSignal && isCacheableGetPath(path)) {
       const cached = swrGetCache.get(path);
       if (cached) {
         const age = Date.now() - cached.ts;
@@ -265,7 +266,7 @@
         }
         return data;
       } finally {
-        if (method === 'GET') inFlightGetPromises.delete(path);
+        if (method === 'GET' && !hasSignal) inFlightGetPromises.delete(path);
         if (dedupeKey) inFlightKeys.delete(dedupeKey);
         if (!isSilent) {
           activeCount = Math.max(0, activeCount - 1);
@@ -277,7 +278,7 @@
       }
     })();
 
-    if (method === 'GET' && isCacheableGetPath(path)) {
+    if (method === 'GET' && !hasSignal && isCacheableGetPath(path)) {
       inFlightGetPromises.set(path, runFetch);
     }
     return runFetch;
@@ -342,8 +343,12 @@
     getPageSettings: () => request('/api/v1/pages/settings', { method: 'GET' }),
 
     // Paginated Lazy-Load Endpoints
-    listCasesPage: (params) =>
-      request(`/api/v1/cases${toQuery(params)}`, { method: 'GET', silent: Boolean(params && params.offset > 0) }),
+    listCasesPage: (params, fetchOpts = {}) =>
+      request(`/api/v1/cases${toQuery(params)}`, {
+        method: 'GET',
+        silent: Boolean(params && params.offset > 0),
+        ...fetchOpts,
+      }),
     listLessonsPage: (params) =>
       request(`/api/v1/lessons${toQuery(params)}`, { method: 'GET', silent: Boolean(params && params.offset > 0) }),
     listSolvedCases: (params) =>
@@ -431,16 +436,29 @@
       clearCatalogCache('ca_cache_cases');
       return res;
     },
-    listMyInvites: () => request('/api/v1/cases/invites/mine', { method: 'GET' }),
-    listReceivedInvites: () => request('/api/v1/cases/invites/received', { method: 'GET' }),
-    inviteToCase: (id, handle, role = 'Solver') =>
+    listMyInvites: () => request('/api/v1/cases/invites/mine', { method: 'GET', noCache: true }),
+    getCaseInvites: (caseId) =>
+      request(`/api/v1/cases/${encodeURIComponent(caseId)}/invites`, { method: 'GET', noCache: true }),
+    previewInviteCode: (code) =>
+      request(`/api/v1/cases/invites/preview/${encodeURIComponent(code)}`, { method: 'GET', noCache: true }),
+    inviteToCase: (id, target, role = 'Solver') =>
       request(`/api/v1/cases/${encodeURIComponent(id)}/invite`, {
         method: 'POST',
-        body: JSON.stringify({ handle, role }),
+        body: JSON.stringify({ target, role }),
+      }),
+    updateCaseInviteSettings: (id, payload) =>
+      request(`/api/v1/cases/${encodeURIComponent(id)}/invite-settings`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
       }),
     revokeInvite: (caseId, inviteId) =>
       request(`/api/v1/cases/${encodeURIComponent(caseId)}/invite/${encodeURIComponent(inviteId)}`, {
         method: 'DELETE',
+      }),
+    respondCaseInvite: (inviteId, action) =>
+      request(`/api/v1/cases/invites/${encodeURIComponent(inviteId)}/respond`, {
+        method: 'POST',
+        body: JSON.stringify({ action }),
       }),
     joinCaseByCode: (code) =>
       request(`/api/v1/cases/join/${encodeURIComponent(code)}`, {
@@ -544,6 +562,12 @@
 
     // Notifications
     listNotifications: () => request('/api/v1/notifications', { method: 'GET' }),
+    refreshNotifications: () =>
+      request('/api/v1/notifications?limit=20&offset=0', {
+        method: 'GET',
+        noCache: true,
+        silent: true,
+      }),
     markNotificationRead: (id) =>
       request(`/api/v1/notifications/${encodeURIComponent(id)}/read`, {
         method: 'PATCH',

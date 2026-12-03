@@ -113,11 +113,6 @@ CREATE TABLE IF NOT EXISTS "cases" (
 CREATE INDEX IF NOT EXISTS "idx_cases_visibility" ON "cases"("visibility");
 CREATE INDEX IF NOT EXISTS "idx_cases_difficulty" ON "cases"("difficulty");
 CREATE INDEX IF NOT EXISTS "idx_cases_creator_created" ON "cases"("creator_id", "created_at");
-CREATE INDEX IF NOT EXISTS "idx_case_drafts_user_status" ON "case_drafts"("user_id", "status", "updated_at");
-CREATE INDEX IF NOT EXISTS "idx_submissions_user_status_created" ON "submissions"("user_id", "status", "created_at");
-CREATE INDEX IF NOT EXISTS "idx_lessons_creator_created" ON "lessons"("creator_id", "created_at");
-CREATE INDEX IF NOT EXISTS "idx_party_members_user_joined" ON "party_members"("user_id", "joined_at");
-CREATE INDEX IF NOT EXISTS "idx_notifications_user_unread" ON "notifications"("user_id", "unread", "created_at");
 
 CREATE TABLE IF NOT EXISTS "case_drafts" (
   "user_id" TEXT NOT NULL REFERENCES "user"("id") ON DELETE CASCADE,
@@ -338,3 +333,47 @@ CREATE TABLE IF NOT EXISTS "ai_step_explanations" (
 );
 
 CREATE INDEX IF NOT EXISTS "idx_ai_explanations_user" ON "ai_step_explanations"("user_id");
+
+-- ============================================================================
+-- Private Case Invite Lifecycle & Expiration / Usage Caps (Additive Migration)
+-- ============================================================================
+ALTER TABLE "cases"
+  ADD COLUMN IF NOT EXISTS "invite_expires_at" TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS "invite_max_uses" INTEGER,
+  ADD COLUMN IF NOT EXISTS "invite_uses_count" INTEGER NOT NULL DEFAULT 0;
+
+ALTER TABLE "case_invites"
+  ADD COLUMN IF NOT EXISTS "invitee_user_id" TEXT REFERENCES "user"("id") ON DELETE CASCADE,
+  ADD COLUMN IF NOT EXISTS "invitee_email" TEXT,
+  ADD COLUMN IF NOT EXISTS "source" TEXT NOT NULL DEFAULT 'DIRECT',
+  ADD COLUMN IF NOT EXISTS "responded_at" TIMESTAMPTZ;
+
+ALTER TABLE "case_invites"
+  ALTER COLUMN "invitee_handle" DROP NOT NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS "uq_case_invites_case_user"
+  ON "case_invites"("case_id", "invitee_user_id")
+  WHERE "invitee_user_id" IS NOT NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS "uq_case_invites_case_email"
+  ON "case_invites"("case_id", lower("invitee_email"))
+  WHERE "invitee_email" IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS "idx_case_invites_invitee_user"
+  ON "case_invites"("invitee_user_id", "status");
+
+CREATE INDEX IF NOT EXISTS "idx_case_invites_invitee_email"
+  ON "case_invites"(lower("invitee_email"), "status");
+
+ALTER TABLE "notifications"
+  ADD COLUMN IF NOT EXISTS "invite_id" TEXT REFERENCES "case_invites"("id") ON DELETE SET NULL;
+
+CREATE INDEX IF NOT EXISTS "idx_notifications_invite"
+  ON "notifications"("invite_id");
+
+-- Composite performance indexes (placed after all table definitions)
+CREATE INDEX IF NOT EXISTS "idx_case_drafts_user_status" ON "case_drafts"("user_id", "status", "updated_at");
+CREATE INDEX IF NOT EXISTS "idx_submissions_user_status_created" ON "submissions"("user_id", "status", "created_at");
+CREATE INDEX IF NOT EXISTS "idx_lessons_creator_created" ON "lessons"("creator_id", "created_at");
+CREATE INDEX IF NOT EXISTS "idx_party_members_user_joined" ON "party_members"("user_id", "joined_at");
+CREATE INDEX IF NOT EXISTS "idx_notifications_user_unread" ON "notifications"("user_id", "unread", "created_at");

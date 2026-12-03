@@ -776,11 +776,31 @@
       lessonLeaveModal: null,
 
       casesTab: 'All Public Cases',
+      casesTabKey: 'all',
+      casesTabCounts: { all: 0, 'crime-scene': 0, 'in-progress': 0, invited: 0, created: 0 },
+      casesAuthRequired: false,
+      recommendedCase: null,
       casesSearch: '',
       casesDiffFilter: 'All',
+      casesDifficulty: 'All',
       casesStatusFilter: 'All',
+      casesStatus: 'All',
+      casesLanguage: 'All',
       casesSort: 'Recommended',
       recommendedIndex: 0,
+      drawerRefreshing: false,
+      drawerError: null,
+      pageLoadError: null,
+      casesLoadError: null,
+      privateCaseGate: null,
+      inviteGateState: { status: 'IDLE', preview: null, error: '' },
+      manageInvitesCaseId: null,
+      manageInvitesCase: null,
+      manageInvitesList: [],
+      manageInvitesLoading: false,
+      manageInvitesExpiresAt: '',
+      manageInvitesMaxUses: '',
+      inviteRole: 'Solver',
 
       activeCaseId: 'case_hello_greeting',
       arenaTab: 'tests',
@@ -951,7 +971,7 @@
       createVerified: false,
 
       inviteInput: '',
-      inviteGateCode: 'CA-8X2K'
+      inviteGateCode: ''
     };
 
     // =========================================================================
@@ -4406,8 +4426,7 @@
       'stats',
       'settings',
       'lesson-overview',
-      'lesson-display',
-      'invite-gate'
+      'lesson-display'
     ];
 
     function requireAuth(actionDescription = 'continue') {
@@ -5107,59 +5126,57 @@
     function renderCases() {
       const isSignedIn = !!(db.session && db.session.signedIn);
       const user = db.session.user;
-      const inProgressCount = db.cases.filter(c => c.status === 'DRAFT').length;
-      const invitedCases = Array.isArray(db.invitedCases) ? db.invitedCases : [];
-      const invitedCount = invitedCases.length;
-      const recommendedPool = db.cases.filter(c => c.status !== 'SOLVED');
-      const recCase = recommendedPool[state.recommendedIndex % Math.max(1, recommendedPool.length)] || db.cases[0];
+      const tabKey = state.casesTabKey || 'all';
+      const tabCounts = state.casesTabCounts || {
+        all: db.cases.length,
+        'crime-scene': 0,
+        'in-progress': 0,
+        invited: 0,
+        created: 0,
+      };
+      const recommendedPool = db.cases.filter(c => c.visibility === 'PUBLIC' && c.status !== 'SOLVED');
+      const recCase =
+        (recommendedPool.length > 0
+          ? recommendedPool[state.recommendedIndex % recommendedPool.length]
+          : null) ||
+        state.recommendedCase ||
+        db.cases[0] ||
+        null;
 
-      const sourceCases = state.casesTab === 'Invited to Me' ? invitedCases : db.cases;
-      let filtered = sourceCases.filter(c => {
-        if (state.casesTab === 'All Public Cases' && c.visibility !== 'PUBLIC') return false;
-        if (state.casesTab === 'Crime Scene Specials' && !c.crimeScene) return false;
-        if (state.casesTab.startsWith('In Progress') && c.status !== 'DRAFT') return false;
-        if (state.casesTab === 'My Created' && c.creator !== user.handle) return false;
+      // Cases are already SQL-filtered & sorted on GET /api/v1/cases?tab=...
+      const filtered = Array.isArray(db.cases) ? db.cases : [];
+      const isCasesLoading = !!(window.caLazy && window.caLazy.stores && window.caLazy.stores.cases && window.caLazy.stores.cases.loading);
 
-        if (state.casesDiffFilter !== 'All' && c.difficulty !== state.casesDiffFilter.toUpperCase()) return false;
-        if (state.casesStatusFilter === 'Unsolved' && c.status !== 'UNSOLVED') return false;
-        if (state.casesStatusFilter === 'Draft Saved' && c.status !== 'DRAFT') return false;
-        if (state.casesStatusFilter === 'Solved' && c.status !== 'SOLVED') return false;
+      const nextTierXp = Math.ceil(((user.xp || 0) + 1) / 1000) * 1000;
+      const xpPct = Math.min(100, Math.round((((user.xp || 0) % 1000) / 1000) * 100));
 
-        if (state.casesSearch) {
-          const q = state.casesSearch.toLowerCase();
-          const hay = `${c.title} ${c.creator} ${c.tags.join(' ')}`.toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        return true;
-      });
-
-      if (state.casesSort === 'Most Popular') {
-        filtered = [...filtered].sort((a, b) => b.solversCount - a.solversCount);
-      } else if (state.casesSort === 'Newest') {
-        filtered = [...filtered].reverse();
-      }
-
-      const nextTierXp = Math.ceil((user.xp + 1) / 1000) * 1000;
-      const xpPct = Math.min(100, Math.round(((user.xp % 1000) / 1000) * 100));
+      const tabs = [
+        { key: 'all', label: 'All Public Cases', count: tabCounts.all },
+        { key: 'crime-scene', label: 'Crime Scene Specials', count: tabCounts['crime-scene'] },
+        { key: 'in-progress', label: `In Progress (${tabCounts['in-progress'] || 0})`, count: null },
+        { key: 'invited', label: 'Invited to Me', count: tabCounts.invited || 0, pill: true },
+        { key: 'created', label: 'My Created', count: tabCounts.created },
+      ];
 
       return `
         <div class="min-h-[1024px] relative flex flex-col z-10">
           ${renderAuthHeader('cases')}
           <main class="flex-1 max-w-7xl w-full mx-auto px-page-margin py-gutter-lg flex flex-col gap-gutter-lg">
+            ${recCase ? `
             <section aria-label="Solo Training Station" class="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-lg flex flex-col lg:flex-row lg:items-center justify-between gap-gutter-lg">
               <div class="flex flex-col gap-gutter-sm">
                 <div class="flex flex-wrap items-center gap-gutter-sm">
                   <span class="px-gutter-sm py-gutter-xs rounded-sm bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-mono text-mono-sm">NEXT CHALLENGE</span>
-                  <span class="font-mono text-mono-sm text-emerald-heap">${recCase.difficulty} · +${recCase.xp} XP</span>
+                  <span class="font-mono text-mono-sm text-emerald-heap">${escapeHtml(recCase.difficulty || 'EASY')} · +${recCase.xp || 50} XP</span>
                 </div>
                 <h1 data-design-text-token="headline-lg" class="font-headline text-headline-lg text-light-on-surface dark:text-dark-on-surface">
                   ${escapeHtml(recCase.title)}
                 </h1>
                 <p data-design-text-token="body-md" class="text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant max-w-prose">
-                  ${escapeHtml(recCase.description)}
+                  ${escapeHtml(recCase.description || '')}
                 </p>
                 <div class="flex flex-wrap items-center gap-gutter-sm pt-gutter-xs">
-                  <button type="button" onclick="openCaseInArena('${recCase.id}')" class="inline-flex items-center gap-gutter-sm px-gutter-md py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-lg hover:opacity-90">
+                  <button type="button" onclick="openCaseOverview('${recCase.id}')" class="inline-flex items-center gap-gutter-sm px-gutter-md py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-lg hover:opacity-90">
                     <span class="material-symbols-outlined text-title-md" aria-hidden="true">play_arrow</span>
                     <span data-design-text-token="label-lg">Start Challenge</span>
                   </button>
@@ -5179,58 +5196,54 @@
                 <div class="flex items-center justify-between gap-gutter-md">
                   <span class="inline-flex items-center gap-gutter-xs font-label text-label-lg text-amber-ai">
                     <span class="material-symbols-outlined text-title-md" aria-hidden="true">local_fire_department</span>
-                    <span data-design-text-token="label-lg" class="tabular-nums">${user.streak}-Day Streak</span>
+                    <span data-design-text-token="label-lg" class="tabular-nums">${user.streak || 0}-Day Streak</span>
                   </span>
-                  <span data-design-text-token="mono-sm" class="font-mono text-mono-sm tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant">${user.xp.toLocaleString()} / ${nextTierXp.toLocaleString()} XP</span>
+                  <span data-design-text-token="mono-sm" class="font-mono text-mono-sm tabular-nums text-light-on-surface-variant dark:text-dark-on-surface-variant">${(user.xp || 0).toLocaleString()} / ${nextTierXp.toLocaleString()} XP</span>
                 </div>
                 <div class="w-full h-2 rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high overflow-hidden">
                   <div class="h-full rounded-full bg-indigo-signal" style="width:${xpPct}%"></div>
                 </div>
                 <div class="flex items-center justify-between text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
                   <span>Senior Detective</span>
-                  <span class="font-mono tabular-nums">${nextTierXp - user.xp} XP to Chief</span>
+                  <span class="font-mono tabular-nums">${nextTierXp - (user.xp || 0)} XP to Chief</span>
                 </div>
               </div>
             </section>
+            ` : ''}
 
             <section class="flex flex-col gap-gutter-md">
               <div class="flex flex-wrap items-center justify-between gap-gutter-md border-b border-light-outline dark:border-dark-outline pb-gutter-sm">
                 <div role="tablist" aria-label="Case collections" class="flex flex-wrap items-center gap-gutter-xs rounded-md bg-light-surface-container dark:bg-dark-surface-container p-gutter-xs border border-light-outline dark:border-dark-outline">
-                  ${['All Public Cases', 'Crime Scene Specials', `In Progress (${inProgressCount})`, 'Invited to Me', 'My Created'].map(t => {
-                    const isSel = state.casesTab === t || (t.startsWith('In Progress') && state.casesTab.startsWith('In Progress'));
+                  ${tabs.map(t => {
+                    const isSel = tabKey === t.key;
                     return `
-                      <button role="tab" aria-selected="${isSel}" onclick="state.casesTab='${t}'; renderApp();" class="${t === 'Invited to Me' ? 'inline-flex items-center gap-gutter-xs ' : ''}px-gutter-md py-gutter-xs rounded ${isSel ? 'bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface' : 'text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface'} font-label text-label-lg">
-                        <span>${t}</span>
-                        ${t === 'Invited to Me' ? `<span class="px-gutter-xs rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-mono text-mono-sm tabular-nums">${invitedCount}</span>` : ''}
+                      <button role="tab" aria-selected="${isSel}" onclick="if(typeof selectCasesTab==='function'){ selectCasesTab('${t.key}'); } else { state.casesTabKey='${t.key}'; state.casesTab='${t.label}'; renderApp(); }" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded ${isSel ? 'bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface' : 'text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface'} font-label text-label-lg">
+                        <span>${t.label}</span>
+                        ${t.pill ? `<span class="px-gutter-xs rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-mono text-mono-sm tabular-nums">${t.count}</span>` : ''}
                       </button>
                     `;
                   }).join('')}
                 </div>
                 <div class="flex items-center gap-gutter-sm">
-                  <button type="button" onclick="if(!requireAuth('join a private case via invite code')) return; navigate('invite-gate');" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-light-on-surface dark:text-dark-on-surface font-label text-label-sm">
+                  <button type="button" onclick="navigate('invite-gate')" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-light-on-surface dark:text-dark-on-surface font-label text-label-sm hover:border-cyan-stack">
                     <span class="material-symbols-outlined text-label-sm" aria-hidden="true">vpn_key</span>
-                    <span data-design-text-token="label-sm">Join via Invite Code</span>
+                    <span data-design-text-token="label-sm">Enter Invite Code</span>
                   </button>
-                  ${isSignedIn ? `
-                    <button type="button" onclick="openStudioNewCaseForm()" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm">
-                      <span class="material-symbols-outlined text-label-sm" aria-hidden="true">add</span>
-                      <span data-design-text-token="label-sm">Create Case</span>
-                    </button>
-                  ` : `
+                  ${!isSignedIn ? `
                     <button type="button" onclick="navigate('auth')" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm">
                       <span class="material-symbols-outlined text-label-sm" aria-hidden="true">login</span>
                       <span data-design-text-token="label-sm">Login to Solve</span>
                     </button>
-                  `}
+                  ` : ''}
                 </div>
               </div>
 
               <div class="grid grid-cols-1 md:grid-cols-12 gap-gutter-sm">
-                <div class="md:col-span-5 relative flex items-center">
+                <div class="md:col-span-4 relative flex items-center">
                   <span class="material-symbols-outlined absolute left-3 text-light-on-surface-variant dark:text-dark-on-surface-variant text-title-md" aria-hidden="true">search</span>
                   <input id="cases-search-input" type="search" value="${escapeHtml(state.casesSearch)}" oninput="state.casesSearch=this.value; if(window.caLazy){ window.caLazy.debouncedReload('cases', 300); } else { renderApp(); }" placeholder="Search by title, tag, or @handle" class="w-full rounded pl-10 pr-gutter-md py-gutter-sm bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-light-on-surface dark:text-dark-on-surface text-body-md placeholder:text-light-on-surface-variant dark:placeholder:text-dark-on-surface-variant" />
                 </div>
-                <div class="md:col-span-7 flex flex-wrap items-center gap-gutter-sm">
+                <div class="md:col-span-8 flex flex-wrap items-center gap-gutter-sm">
                   <select aria-label="Difficulty" onchange="state.casesDiffFilter=this.value; state.casesDifficulty=this.value; if(window.caLazy){ window.caLazy.fetchPage('cases', { reset: true }); } else { renderApp(); }" class="rounded px-gutter-md py-gutter-sm bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-body-sm">
                     <option value="All" ${state.casesDiffFilter==='All'?'selected':''}>Difficulty: All</option>
                     <option value="Easy" ${state.casesDiffFilter==='Easy'?'selected':''}>Easy</option>
@@ -5238,13 +5251,20 @@
                     <option value="Hard" ${state.casesDiffFilter==='Hard'?'selected':''}>Hard</option>
                     <option value="Boss" ${state.casesDiffFilter==='Boss'?'selected':''}>Boss</option>
                   </select>
+                  <select aria-label="Language" onchange="state.casesLanguage=this.value; if(window.caLazy){ window.caLazy.fetchPage('cases', { reset: true }); } else { renderApp(); }" class="rounded px-gutter-md py-gutter-sm bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-body-sm">
+                    <option value="All" ${state.casesLanguage==='All'?'selected':''}>Language: All</option>
+                    <option value="javascript" ${state.casesLanguage==='javascript'?'selected':''}>JavaScript</option>
+                    <option value="typescript" ${state.casesLanguage==='typescript'?'selected':''}>TypeScript</option>
+                    <option value="python" ${state.casesLanguage==='python'?'selected':''}>Python</option>
+                    <option value="cpp" ${state.casesLanguage==='cpp'?'selected':''}>C++</option>
+                  </select>
                   <select aria-label="Status" onchange="state.casesStatusFilter=this.value; state.casesStatus=this.value==='Solved'?'SOLVED':this.value==='Draft Saved'?'DRAFT':this.value==='Unsolved'?'UNSOLVED':'All'; if(window.caLazy){ window.caLazy.fetchPage('cases', { reset: true }); } else { renderApp(); }" class="rounded px-gutter-md py-gutter-sm bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-body-sm">
                     <option value="All" ${state.casesStatusFilter==='All'?'selected':''}>Status: All</option>
                     <option value="Unsolved" ${state.casesStatusFilter==='Unsolved'?'selected':''}>Unsolved</option>
                     <option value="Draft Saved" ${state.casesStatusFilter==='Draft Saved'?'selected':''}>Draft Saved</option>
                     <option value="Solved" ${state.casesStatusFilter==='Solved'?'selected':''}>Solved</option>
                   </select>
-                  <select aria-label="Sort" onchange="state.casesSort=this.value; renderApp();" class="rounded px-gutter-md py-gutter-sm bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-body-sm">
+                  <select aria-label="Sort" onchange="state.casesSort=this.value; if(window.caLazy){ window.caLazy.fetchPage('cases', { reset: true }); } else { renderApp(); }" class="rounded px-gutter-md py-gutter-sm bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-body-sm">
                     <option value="Recommended" ${state.casesSort==='Recommended'?'selected':''}>Sort: Recommended</option>
                     <option value="Most Popular" ${state.casesSort==='Most Popular'?'selected':''}>Most Popular</option>
                     <option value="Newest" ${state.casesSort==='Newest'?'selected':''}>Newest</option>
@@ -5253,32 +5273,77 @@
               </div>
 
               <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-gutter-md items-stretch">
-                ${filtered.length === 0 ? `
+                ${state.casesLoadError ? `
+                  <div class="col-span-full rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-crimson-leak/50 p-gutter-xl flex flex-col items-center text-center gap-gutter-md">
+                    <span class="material-symbols-outlined text-4xl text-crimson-leak" aria-hidden="true">error_outline</span>
+                    <div class="flex flex-col gap-1">
+                      <h2 class="font-title text-title-md">Unable to Load Challenges</h2>
+                      <p class="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant max-w-md">
+                        ${escapeHtml(state.casesLoadError)}
+                      </p>
+                    </div>
+                    <button type="button" onclick="if(typeof retryCurrentPageLoad==='function'){ retryCurrentPageLoad(); } else if(window.caLazy){ window.caLazy.fetchPage('cases', { reset: true }); }" class="inline-flex items-center gap-gutter-xs px-gutter-lg py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-lg hover:opacity-90">
+                      <span class="material-symbols-outlined text-title-md" aria-hidden="true">refresh</span>
+                      <span>Try Again</span>
+                    </button>
+                  </div>
+                ` : state.casesAuthRequired ? `
+                  <div class="col-span-full rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-indigo-signal/50 p-gutter-xl flex flex-col items-center text-center gap-gutter-md">
+                    <span class="material-symbols-outlined text-4xl text-cyan-stack" aria-hidden="true">lock</span>
+                    <div class="flex flex-col gap-1">
+                      <h2 class="font-title text-title-md">Sign in to view "${escapeHtml(state.casesTab)}"</h2>
+                      <p class="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant max-w-md">
+                        Your drafts, private case invitations, and authored cases are tied to your CodeArena account.
+                      </p>
+                    </div>
+                    <a href="/login?next=${encodeURIComponent(`/cases?tab=${tabKey}`)}" class="inline-flex items-center gap-gutter-xs px-gutter-lg py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-lg hover:opacity-90">
+                      <span class="material-symbols-outlined text-title-md" aria-hidden="true">login</span>
+                      <span>Sign in with Google or GitHub</span>
+                    </a>
+                  </div>
+                ` : filtered.length === 0 ? `
                   <div class="col-span-full rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-xl text-center text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                    No cases match your active filter. <button type="button" onclick="state.casesSearch=''; state.casesDiffFilter='All'; state.casesStatusFilter='All'; renderApp();" class="text-cyan-stack underline">Reset filters</button>
+                    ${isCasesLoading
+                      ? 'Loading filtered cases...'
+                      : tabKey === 'invited'
+                      ? `No private case invites yet. Have an invite code? <button type="button" onclick="navigate('invite-gate')" class="text-cyan-stack underline">Enter Invite Code</button>`
+                      : tabKey === 'created'
+                      ? `You have not created any cases yet. Open <button type="button" onclick="navigate('studio')" class="text-cyan-stack underline">Creator Studio</button> to author cases.`
+                      : `No cases match your active filter. <button type="button" onclick="state.casesSearch=''; state.casesDiffFilter='All'; state.casesDifficulty='All'; state.casesLanguage='All'; state.casesStatusFilter='All'; state.casesStatus='All'; if(window.caLazy){ window.caLazy.fetchPage('cases', { reset: true }); } else { renderApp(); }" class="text-cyan-stack underline">Reset filters</button>`}
                   </div>
                 ` : filtered.map(c => {
                   const diffColor = c.difficulty === 'EASY' ? 'text-emerald-heap' : c.difficulty === 'MEDIUM' ? 'text-amber-ai' : c.difficulty === 'HARD' ? 'text-crimson-leak' : 'text-purple-boss';
-                  const statusBadge = c.status === 'SOLVED'
+                  const isPendingInvite = !!(c.invite && c.invite.status === 'PENDING');
+                  const statusBadge = isPendingInvite
+                    ? '<span class="px-gutter-sm py-gutter-xs rounded-sm bg-amber-ai/15 border border-amber-ai/40 text-amber-ai font-mono text-mono-sm">Pending Invite</span>'
+                    : c.status === 'SOLVED'
                     ? '<span class="px-gutter-sm py-gutter-xs rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high text-emerald-heap font-mono text-mono-sm">Solved ✓</span>'
                     : c.status === 'DRAFT'
                     ? '<span class="px-gutter-sm py-gutter-xs rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high text-amber-ai font-mono text-mono-sm">Draft Saved ◐</span>'
                     : '<span class="px-gutter-sm py-gutter-xs rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant font-mono text-mono-sm">Unsolved</span>';
-                  const ctaLabel = c.status === 'SOLVED' ? 'Train Again' : c.status === 'DRAFT' ? 'Resume Draft' : 'Train Solo';
-                  const isPrimaryCta = c.status !== 'SOLVED';
 
                   return `
-                    <article class="h-full rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline hover:border-indigo-signal/60 transition-colors p-gutter-lg flex flex-col justify-between gap-gutter-md">
+                    <article class="h-full rounded-md bg-light-surface-container dark:bg-dark-surface-container border ${isPendingInvite ? 'border-amber-ai/60' : 'border-light-outline dark:border-dark-outline'} hover:border-indigo-signal/60 transition-colors p-gutter-lg flex flex-col justify-between gap-gutter-md">
                       <div class="flex flex-col gap-gutter-sm">
                         <div class="flex items-center justify-between gap-gutter-sm">
-                          <span class="font-mono text-mono-sm ${diffColor}">${c.difficulty} · +${c.xp} XP</span>
+                          <div class="flex items-center gap-1.5">
+                            <span class="font-mono text-mono-sm ${diffColor}">${escapeHtml(c.difficulty)} · +${c.xp} XP</span>
+                            ${c.visibility === 'PRIVATE' ? '<span class="px-1.5 py-0.5 rounded-sm bg-amber-ai/10 text-amber-ai border border-amber-ai/30 font-mono text-[10px]">PRIVATE</span>' : ''}
+                          </div>
                           ${statusBadge}
                         </div>
-                        <button type="button" onclick="openCaseOverview('${c.id}')" class="text-left hover:text-cyan-stack transition-colors">
-                          <h2 data-design-text-token="title-md" class="font-title text-title-md">${c.title}</h2>
-                        </button>
+                        ${isPendingInvite ? `
+                          <div class="text-left">
+                            <h2 data-design-text-token="title-md" class="font-title text-title-md">${escapeHtml(c.title)}</h2>
+                            <p class="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mt-0.5">Invited by ${escapeHtml(c.invite.inviterHandle || c.creator)} · ${escapeHtml(c.invite.invitedAt || 'Recently')}</p>
+                          </div>
+                        ` : `
+                          <button type="button" onclick="openCaseOverview('${c.id}')" class="text-left hover:text-cyan-stack transition-colors">
+                            <h2 data-design-text-token="title-md" class="font-title text-title-md">${escapeHtml(c.title)}</h2>
+                          </button>
+                        `}
                         <div class="flex flex-wrap items-center gap-gutter-xs">
-                          ${c.tags.map((tg, i) => `<span class="px-gutter-sm py-gutter-xs rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline font-mono text-mono-sm ${i === 0 ? 'text-cyan-stack' : ''}">${tg}</span>`).join('')}
+                          ${(c.tags || []).map((tg, i) => `<span class="px-gutter-sm py-gutter-xs rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline font-mono text-mono-sm ${i === 0 ? 'text-cyan-stack' : ''}">${escapeHtml(tg)}</span>`).join('')}
                         </div>
                         <div class="flex flex-wrap items-center gap-1 pt-0.5">
                           ${getCaseAvailableLanguages(c).map(l => {
@@ -5288,26 +5353,34 @@
                         </div>
                       </div>
                       <footer class="flex items-center justify-between gap-gutter-sm pt-gutter-sm border-t border-light-outline-variant dark:border-dark-outline-variant">
-                        <span class="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">${c.creator} · ${c.passRate}% pass</span>
+                        <span class="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">${escapeHtml(c.creator)} · ${c.passRate}% pass</span>
                         <div class="flex items-center gap-gutter-xs">
-                          <button type="button" onclick="openCaseOverview('${c.id}')" class="inline-flex items-center gap-1 px-gutter-md py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-90 font-label text-label-sm">
-                            <span class="material-symbols-outlined text-label-sm" aria-hidden="true">visibility</span>
-                            <span>Case Overview</span>
-                          </button>
+                          ${isPendingInvite ? `
+                            <button type="button" onclick="respondToCaseInvite('${c.invite.id}', 'ACCEPT', { openOnAccept: false })" class="inline-flex items-center gap-1 px-gutter-sm py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-90 font-label text-label-sm">
+                              <span class="material-symbols-outlined text-label-sm" aria-hidden="true">check</span>
+                              <span>Accept</span>
+                            </button>
+                            <button type="button" onclick="respondToCaseInvite('${c.invite.id}', 'DECLINE')" class="inline-flex items-center gap-1 px-gutter-sm py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-crimson-leak/50 text-crimson-leak hover:opacity-90 font-label text-label-sm">
+                              <span>Decline</span>
+                            </button>
+                          ` : `
+                            <button type="button" onclick="openCaseOverview('${c.id}')" class="inline-flex items-center gap-1 px-gutter-md py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:opacity-90 font-label text-label-sm">
+                              <span class="material-symbols-outlined text-label-sm" aria-hidden="true">visibility</span>
+                              <span>Case Overview</span>
+                            </button>
+                          `}
                         </div>
                       </footer>
                     </article>
                   `;
                 }).join('')}
-                </div>
               </div>
-              ${renderLazySentinel('cases', 'cases')}
+              ${!state.casesAuthRequired ? renderLazySentinel('cases', 'cases') : ''}
             </section>
           </main>
         </div>
       `;
     }
-
     // =========================================================================
     // 15. ARENA EXECUTION HANDLERS & VISUAL DEBUGGER WORKSPACE
     // =========================================================================
@@ -5559,6 +5632,7 @@
     }
 
     function renderArena() {
+      if (state.privateCaseGate) return renderPrivateCaseGateScreen();
       const c = getActiveCase();
       const isPartyMode = state.arenaMode === 'party';
       const isSolutionPreview = !!state.arenaSolutionPreview;
@@ -7067,7 +7141,7 @@
                         <td class="px-gutter-md py-gutter-md font-mono text-mono-sm">
                           ${c.visibility === 'PUBLIC'
                             ? `<span class="px-2 py-0.5 rounded bg-emerald-heap/10 text-emerald-heap border border-emerald-heap/40">PUBLIC</span>`
-                            : `<div class="flex items-center gap-1"><button type="button" onclick="copyTextToClipboard('${escapeHtml(c.inviteCode)}', 'Copied invite code ${escapeHtml(c.inviteCode)} ✓')" title="Copy invite code" class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-ai/10 text-amber-ai border border-amber-ai/40 hover:opacity-80"><span>PRIVATE · ${escapeHtml(c.inviteCode)}</span><span class="material-symbols-outlined text-label-sm">content_copy</span></button><button type="button" onclick="setStudioSubPage('invites')" title="Manage Invites" class="px-1.5 py-0.5 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-[11px] text-cyan-stack">Invites</button></div>`}
+                            : `<div class="flex items-center gap-1"><button type="button" onclick="copyTextToClipboard('${escapeHtml(c.inviteCode)}', 'Copied invite code ${escapeHtml(c.inviteCode)} ✓')" title="Copy invite code" class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-ai/10 text-amber-ai border border-amber-ai/40 hover:opacity-80"><span>PRIVATE · ${escapeHtml(c.inviteCode)}</span><span class="material-symbols-outlined text-label-sm">content_copy</span></button><button type="button" onclick="openManageInvitesForCase('${c.id}')" title="Manage Invites" class="px-1.5 py-0.5 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-[11px] text-cyan-stack">Invites</button></div>`}
                         </td>
                         <td class="px-gutter-md py-gutter-md">
                           <div class="flex flex-wrap gap-1">
@@ -7980,38 +8054,7 @@
           </main>
         `;
       } else if (sub === 'invites') {
-        bodyHtml = `
-          <main class="flex-1 max-w-4xl w-full mx-auto px-page-margin py-gutter-lg flex flex-col gap-gutter-lg">
-            <div class="flex flex-wrap items-center justify-between gap-gutter-sm">
-              <div>
-                <button type="button" onclick="setStudioSubPage('cases-list')" class="font-mono text-mono-sm text-cyan-stack hover:underline">&lt;- Cases / Problems</button>
-                <h1 class="font-headline text-headline-lg mt-1">Manage Private Case Invites</h1>
-              </div>
-              <button type="button" onclick="copyTextToClipboard('https://codearena.app/cases/join/CA-8X2K', 'Copied Invite Link: CA-8X2K ✓')" class="px-gutter-md py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm">Copy Invite Link (CA-8X2K)</button>
-            </div>
-
-            <div class="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-lg flex flex-col gap-gutter-md">
-              <div class="flex gap-gutter-sm">
-                <input type="text" value="${escapeHtml(state.inviteInput)}" oninput="state.inviteInput=this.value" placeholder="Invite by @handle or email..." class="flex-1 rounded px-gutter-md py-gutter-sm bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-mono-sm" />
-                <button type="button" onclick="sendUserInvite()" class="px-gutter-md py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm">Send Invite</button>
-              </div>
-              <div class="divide-y divide-light-outline-variant dark:divide-dark-outline-variant font-mono text-mono-sm">
-                ${db.invites.map((inv, idx) => `
-                  <div class="py-gutter-sm flex items-center justify-between">
-                    <div>
-                      <span class="text-light-on-surface dark:text-dark-on-surface">${escapeHtml(inv.handle)}</span>
-                      <span class="ml-2 text-light-on-surface-variant dark:text-dark-on-surface-variant">· ${escapeHtml(inv.role)}</span>
-                    </div>
-                    <div class="flex items-center gap-gutter-sm">
-                      <span class="${inv.status==='ACCEPTED' ? 'text-emerald-heap' : 'text-amber-ai'}">${inv.status}</span>
-                      <button type="button" onclick="revokeUserInvite(${idx})" class="text-crimson-leak hover:underline">Revoke</button>
-                    </div>
-                  </div>
-                `).join('')}
-              </div>
-            </div>
-          </main>
-        `;
+        bodyHtml = renderManageInvitesSection(true);
       }
 
       return `
@@ -8035,48 +8078,128 @@
     }
 
     function renderInviteGate() {
-      const code = (state.inviteGateCode || 'CA-8X2K').toUpperCase();
-      const matchedCase = db.cases.find(c => c.inviteCode === code) || db.cases.find(c => c.id === 'case_lab4_private') || db.cases[0];
+      const isSignedIn = !!(db.session && db.session.signedIn);
+      const code = (state.inviteGateCode || '').toUpperCase();
+      const gate = state.inviteGateState || { status: 'IDLE', preview: null, error: '' };
+      const preview = gate.preview;
+      const status = gate.status || 'IDLE';
+
+      const statusBanner = () => {
+        if (status === 'LOADING') {
+          return `<div class="rounded p-gutter-md bg-light-surface-container-low dark:bg-dark-surface-container-low border border-cyan-stack/40 font-mono text-mono-sm text-cyan-stack">Verifying invite code...</div>`;
+        }
+        if (status === 'INVALID') {
+          return `<div class="rounded p-gutter-md bg-crimson-leak/10 border border-crimson-leak/50 text-crimson-leak text-body-sm">${escapeHtml(gate.error || 'Invite code not found or no longer active.')}</div>`;
+        }
+        if (status === 'EXPIRED') {
+          return `<div class="rounded p-gutter-md bg-amber-ai/10 border border-amber-ai/50 text-amber-ai text-body-sm">This invite link has expired. Ask the case creator to rotate or extend the invite link.</div>`;
+        }
+        if (status === 'MAX_USES_REACHED') {
+          return `<div class="rounded p-gutter-md bg-amber-ai/10 border border-amber-ai/50 text-amber-ai text-body-sm">This invite link has reached its maximum uses cap.</div>`;
+        }
+        if (status === 'REVOKED') {
+          return `<div class="rounded p-gutter-md bg-crimson-leak/10 border border-crimson-leak/50 text-crimson-leak text-body-sm">Your access to this private case was revoked by the creator.</div>`;
+        }
+        if (status === 'ALREADY_JOINED') {
+          return `<div class="rounded p-gutter-md bg-emerald-heap/10 border border-emerald-heap/50 text-emerald-heap text-body-sm">You already have access to this private case.</div>`;
+        }
+        return '';
+      };
+
       return `
-        <div class="min-h-[1024px] relative flex flex-col items-center justify-center px-page-margin py-section z-10">
-          <div class="w-full max-w-lg rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-xl flex flex-col gap-gutter-lg">
-            <div class="flex items-center justify-between">
-              <span class="px-gutter-sm py-gutter-xs rounded-sm bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container font-mono text-mono-sm">PRIVATE CASE INVITE</span>
-              <span onclick="copyTextToClipboard('${matchedCase.inviteCode}', 'Copied: ${matchedCase.inviteCode} ✓')" style="cursor:pointer;" class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Code: ${matchedCase.inviteCode}</span>
-            </div>
-
-            <div class="flex flex-col gap-gutter-xs">
-              <h1 data-design-text-token="headline-lg" class="font-headline text-headline-lg text-balance">${matchedCase.title}</h1>
-              <p data-design-text-token="body-md" class="text-body-md text-pretty text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                ${matchedCase.description}
-              </p>
-            </div>
-
-            <div class="rounded bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline p-gutter-md flex items-center justify-between">
-              <div class="flex items-center gap-gutter-sm">
-                <span class="w-9 h-9 rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high font-mono text-mono-sm inline-flex items-center justify-center">B</span>
-                <div>
-                  <div class="font-mono text-mono-sm">${matchedCase.creator}</div>
-                  <div class="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Invited you to Train Solo</div>
-                </div>
+        <div class="min-h-[1024px] relative flex flex-col z-10">
+          ${renderAuthHeader('cases')}
+          <main class="flex-1 flex flex-col items-center justify-center px-page-margin py-section">
+            <div class="w-full max-w-lg rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-xl flex flex-col gap-gutter-lg">
+              <div class="flex items-center justify-between gap-2">
+                <span class="px-gutter-sm py-gutter-xs rounded-sm bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container font-mono text-mono-sm">PRIVATE CASE INVITE</span>
+                <a href="/cases" onclick="event.preventDefault(); navigate('cases');" class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-cyan-stack">&lt;- Cases</a>
               </div>
-              <span class="font-mono text-mono-sm text-emerald-heap tabular-nums">${matchedCase.solversCount} Solvers</span>
-            </div>
 
-            <div class="flex flex-col gap-gutter-sm">
-              <a href="#arena" onclick="event.preventDefault(); showToast('Private Invite Accepted!'); openCaseInArena('${matchedCase.id}');" class="w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-md py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-lg">
-                <span>Accept &amp; Enter Arena</span>
-                <span class="material-symbols-outlined text-title-md" aria-hidden="true">arrow_forward</span>
-              </a>
-              <a href="#landing" onclick="event.preventDefault(); navigate('landing');" class="text-center text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface">
-                Decline and return to Sandbox
-              </a>
+              <form onsubmit="event.preventDefault(); if(typeof previewInviteCodeAction==='function') previewInviteCodeAction(state.inviteGateCode);" class="flex flex-col gap-gutter-xs">
+                <label for="invite-gate-code-input" class="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Private Invite Code</label>
+                <div class="flex gap-gutter-sm">
+                  <input
+                    id="invite-gate-code-input"
+                    type="text"
+                    value="${escapeHtml(code)}"
+                    oninput="state.inviteGateCode=this.value.toUpperCase()"
+                    placeholder="e.g. CA-9F2A8B1C"
+                    class="flex-1 rounded px-gutter-md py-gutter-sm bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-mono-sm uppercase"
+                  />
+                  <button type="submit" class="px-gutter-md py-gutter-sm rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-cyan-stack/60 text-cyan-stack font-label text-label-sm hover:border-cyan-stack">
+                    Verify Code
+                  </button>
+                </div>
+              </form>
+
+              ${statusBanner()}
+
+              ${preview ? `
+                <div class="flex flex-col gap-gutter-sm">
+                  <div class="flex items-center justify-between gap-2 font-mono text-mono-sm">
+                    <span class="text-emerald-heap">${escapeHtml(preview.difficulty)} · +${preview.xp} XP</span>
+                    <span class="text-light-on-surface-variant dark:text-dark-on-surface-variant">Code: ${escapeHtml(preview.inviteCode)}</span>
+                  </div>
+                  <h1 data-design-text-token="headline-lg" class="font-headline text-headline-lg text-balance">${escapeHtml(preview.title)}</h1>
+                  <p data-design-text-token="body-md" class="text-body-md text-pretty text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    ${escapeHtml(preview.description || '')}
+                  </p>
+                  <div class="flex flex-wrap items-center gap-1 pt-1">
+                    ${(preview.availableLanguages || ['javascript']).map(l => {
+                      const m = getLangMeta(l);
+                      return `<span class="px-1.5 py-0.5 rounded-sm border font-mono text-[10px] ${m.color}">${m.short}</span>`;
+                    }).join('')}
+                  </div>
+                </div>
+
+                <div class="rounded bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline p-gutter-md flex items-center justify-between">
+                  <div class="flex items-center gap-gutter-sm">
+                    <span class="w-9 h-9 rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high font-mono text-mono-sm inline-flex items-center justify-center">${escapeHtml((preview.creator || '@')[1] || 'C').toUpperCase()}</span>
+                    <div>
+                      <div class="font-mono text-mono-sm">${escapeHtml(preview.creator)}</div>
+                      <div class="text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Invited you to Train Solo</div>
+                    </div>
+                  </div>
+                  <div class="text-right font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
+                    <div class="text-emerald-heap">${preview.solversCount || 0} Solvers</div>
+                    ${preview.maxUses ? `<div>Uses: ${preview.usesCount || 0} / ${preview.maxUses}</div>` : ''}
+                  </div>
+                </div>
+
+                <div class="flex flex-col gap-gutter-sm">
+                  ${status === 'ALREADY_JOINED' ? `
+                    <button type="button" onclick="openCaseOverview('${preview.caseId}')" class="w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-md py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-lg">
+                      <span>Open Case Overview</span>
+                      <span class="material-symbols-outlined text-title-md" aria-hidden="true">arrow_forward</span>
+                    </button>
+                  ` : status === 'VALID' ? (
+                    isSignedIn ? `
+                      <button type="button" onclick="acceptInviteCodeAction('${escapeHtml(preview.inviteCode)}')" class="w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-md py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-lg">
+                        <span>Accept &amp; Open Case</span>
+                        <span class="material-symbols-outlined text-title-md" aria-hidden="true">arrow_forward</span>
+                      </button>
+                    ` : `
+                      <a href="/login?next=${encodeURIComponent(`/invite?code=${encodeURIComponent(preview.inviteCode)}`)}" class="w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-md py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-lg">
+                        <span class="material-symbols-outlined text-title-md" aria-hidden="true">login</span>
+                        <span>Sign in to Accept Invite</span>
+                      </a>
+                    `
+                  ) : ''}
+                  <a href="/cases" onclick="event.preventDefault(); navigate('cases');" class="text-center text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface">
+                    Return to Cases Directory
+                  </a>
+                </div>
+              ` : `
+                <p class="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Paste a private case invite code shared by a creator to inspect challenge details and unlock solo training access.
+                </p>
+              `}
             </div>
-          </div>
+          </main>
         </div>
       `;
     }
-
     // =========================================================================
     // PARTY HUB PAGE (Row-by-Row Layout: Case Selection Modal + Custom Timer)
     // =========================================================================
@@ -9026,30 +9149,80 @@
         root.innerHTML = '';
         return;
       }
+      const items = Array.isArray(db.notifications) ? db.notifications : [];
+      const isRefreshing = Boolean(state.drawerRefreshing);
+
       root.innerHTML = `
         <div class="fixed inset-0 z-40 bg-black/60 flex justify-end" onclick="if(event.target===this){ state.drawerOpen=false; renderDrawer(); }">
           <aside class="w-full max-w-sm h-full bg-light-surface-container dark:bg-dark-surface-container border-l border-light-outline dark:border-dark-outline p-gutter-lg flex flex-col gap-gutter-md shadow-2xl">
             <div class="flex items-center justify-between border-b border-light-outline dark:border-dark-outline pb-3">
-              <h2 class="font-title text-title-md">Notifications &amp; Invites</h2>
-              <button type="button" onclick="state.drawerOpen=false; renderDrawer();" class="p-1 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high"><span class="material-symbols-outlined text-title-md">close</span></button>
+              <div class="flex items-center gap-2">
+                <h2 class="font-title text-title-md">Notifications &amp; Invites</h2>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onclick="if(typeof refreshNotificationsDrawer==='function') refreshNotificationsDrawer();"
+                  ${isRefreshing ? 'disabled' : ''}
+                  title="Reload notifications"
+                  aria-label="Reload notifications"
+                  class="p-1.5 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-cyan-stack disabled:opacity-60"
+                >
+                  <span class="material-symbols-outlined text-title-md ${isRefreshing ? 'animate-spin' : ''}" aria-hidden="true">refresh</span>
+                </button>
+                <button type="button" onclick="state.drawerOpen=false; renderDrawer();" aria-label="Close notifications" class="p-1.5 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high">
+                  <span class="material-symbols-outlined text-title-md" aria-hidden="true">close</span>
+                </button>
+              </div>
             </div>
             <div class="flex-1 overflow-y-auto flex flex-col gap-3">
-              ${(db.notifications || []).map((n, idx) => `
-                <div class="p-3 rounded bg-light-surface-container-low dark:bg-dark-surface-container-low border ${n.border} flex flex-col gap-2">
-                  <div class="flex items-center justify-between font-mono text-[11px]">
-                    <span class="${n.color}">${escapeHtml(n.type)}</span>
-                    <span class="text-light-on-surface-variant dark:text-dark-on-surface-variant">${escapeHtml(n.time)}</span>
-                  </div>
-                  <p class="text-body-sm">${escapeHtml(n.text)}</p>
-                  <button type="button" onclick="db.notifications[${idx}].unread=false; saveDB(); ${n.targetCaseId ? `openCaseInArena('${n.targetCaseId}')` : `navigate('${n.targetPage}')`};" class="self-start px-3 py-1 rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm">${escapeHtml(n.actionLabel)}</button>
+              ${state.drawerError && items.length === 0 ? `
+                <div class="p-gutter-lg rounded bg-light-surface-container-low dark:bg-dark-surface-container-low border border-crimson-leak/50 text-center flex flex-col items-center gap-2">
+                  <span class="material-symbols-outlined text-2xl text-crimson-leak" aria-hidden="true">error_outline</span>
+                  <p class="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">${escapeHtml(state.drawerError)}</p>
+                  <button type="button" onclick="refreshNotificationsDrawer()" class="px-3 py-1 rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm">Retry</button>
                 </div>
-              `).join('')}
+              ` : items.length === 0 ? `
+                <div class="p-gutter-lg rounded bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline text-center text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  ${isRefreshing ? 'Loading notifications...' : 'No notifications or invites yet.'}
+                </div>
+              ` : items.map((n) => {
+                const isPendingInv = Boolean(n.inviteId && n.inviteStatus === 'PENDING');
+                const isAcceptedInv = Boolean(n.inviteId && n.inviteStatus === 'ACCEPTED');
+                const isClosedInv = Boolean(n.inviteId && (n.inviteStatus === 'DECLINED' || n.inviteStatus === 'REVOKED'));
+                return `
+                  <div class="p-3 rounded bg-light-surface-container-low dark:bg-dark-surface-container-low border ${n.unread ? (n.border || 'border-indigo-signal') : 'border-light-outline dark:border-dark-outline opacity-85'} flex flex-col gap-2">
+                    <div class="flex items-center justify-between font-mono text-[11px]">
+                      <span class="${n.color || 'text-cyan-stack'} flex items-center gap-1.5">
+                        ${n.unread ? '<span class="w-1.5 h-1.5 rounded-full bg-cyan-stack inline-block"></span>' : ''}
+                        <span>${escapeHtml(n.type || 'NOTIFICATION')}</span>
+                      </span>
+                      <span class="text-light-on-surface-variant dark:text-dark-on-surface-variant">${escapeHtml(n.time || 'Just now')}</span>
+                    </div>
+                    <p class="text-body-sm">${escapeHtml(n.text || '')}</p>
+                    ${isPendingInv ? `
+                      <div class="flex items-center gap-2 pt-1">
+                        <button type="button" onclick="respondToCaseInvite('${escapeHtml(n.inviteId)}', 'ACCEPT', { openOnAccept: true })" class="px-3 py-1 rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm hover:opacity-90">Accept</button>
+                        <button type="button" onclick="respondToCaseInvite('${escapeHtml(n.inviteId)}', 'DECLINE')" class="px-3 py-1 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-crimson-leak/50 text-crimson-leak font-label text-label-sm hover:opacity-90">Decline</button>
+                      </div>
+                    ` : isAcceptedInv ? `
+                      <div class="flex items-center gap-2 pt-1">
+                        <span class="font-mono text-[11px] text-emerald-heap">Accepted ✓</span>
+                        ${n.targetCaseId ? `<button type="button" onclick="markNotificationReadAndOpen('${escapeHtml(n.id)}', '${escapeHtml(n.targetCaseId)}', 'case-overview')" class="px-2.5 py-1 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-label text-label-sm hover:border-cyan-stack">Open Case</button>` : ''}
+                      </div>
+                    ` : isClosedInv ? `
+                      <span class="font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">${n.inviteStatus === 'REVOKED' ? 'Revoked by creator' : 'Declined'}</span>
+                    ` : `
+                      <button type="button" onclick="markNotificationReadAndOpen('${escapeHtml(n.id)}', '${escapeHtml(n.targetCaseId || '')}', '${escapeHtml(n.targetPage || 'cases')}')" class="self-start px-3 py-1 rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm">${escapeHtml(n.actionLabel || 'Open')}</button>
+                    `}
+                  </div>
+                `;
+              }).join('')}
             </div>
           </aside>
         </div>
       `;
     }
-
     // =========================================================================
     // LESSONS CATALOG PAGE (List of All Lesson Tracks)
     // =========================================================================
@@ -9276,8 +9449,87 @@
     // =========================================================================
     // 14B. CASE OVERVIEW PAGE (Publicly Viewable Before Train Solo)
     // =========================================================================
+    function renderPrivateCaseGateScreen() {
+      const gate = state.privateCaseGate;
+      if (!gate) return '';
+      const isPending = gate.code === 'PENDING_INVITE' && gate.pendingInvite;
+      const preview = gate.preview || {};
+
+      return `
+        <div class="min-h-[1024px] relative flex flex-col z-10">
+          ${renderAuthHeader('cases')}
+          <main class="flex-1 flex flex-col items-center justify-center px-page-margin py-section">
+            <div class="w-full max-w-lg rounded-md bg-light-surface-container dark:bg-dark-surface-container border ${isPending ? 'border-amber-ai/60' : 'border-crimson-leak/50'} p-gutter-xl flex flex-col gap-gutter-lg">
+              <div class="flex items-center justify-between">
+                <span class="px-gutter-sm py-gutter-xs rounded-sm font-mono text-mono-sm ${isPending ? 'bg-amber-ai/15 text-amber-ai' : 'bg-crimson-leak/15 text-crimson-leak'}">
+                  ${isPending ? 'PENDING PRIVATE INVITE' : '403 · ACCESS RESTRICTED'}
+                </span>
+                <a href="/cases" onclick="event.preventDefault(); navigate('cases');" class="font-mono text-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-cyan-stack">&lt;- Cases</a>
+              </div>
+
+              ${isPending ? `
+                <div class="flex flex-col gap-gutter-xs">
+                  <h1 class="font-headline text-headline-lg">${escapeHtml(preview.title || 'Private Case')}</h1>
+                  <p class="text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    ${escapeHtml(gate.pendingInvite.inviterHandle || preview.creator || 'The creator')} invited you to solve this private case. Accept the invitation to unlock the overview, starter code, and Code Arena.
+                  </p>
+                  <div class="flex flex-wrap items-center gap-gutter-sm pt-2 font-mono text-mono-sm">
+                    <span class="text-emerald-heap">${escapeHtml(preview.difficulty || 'PRIVATE')} · +${preview.xp || 0} XP</span>
+                  </div>
+                </div>
+                <div class="flex items-center gap-gutter-sm">
+                  <button type="button" onclick="respondToCaseInvite('${escapeHtml(gate.pendingInvite.id)}', 'ACCEPT', { openOnAccept: true })" class="flex-1 inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-lg hover:opacity-90">
+                    <span class="material-symbols-outlined text-title-md" aria-hidden="true">check</span>
+                    <span>Accept &amp; Unlock</span>
+                  </button>
+                  <button type="button" onclick="respondToCaseInvite('${escapeHtml(gate.pendingInvite.id)}', 'DECLINE')" class="px-gutter-md py-gutter-sm rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-crimson-leak/50 text-crimson-leak font-label text-label-lg">
+                    Decline
+                  </button>
+                </div>
+              ` : `
+                <div class="flex flex-col gap-gutter-xs">
+                  <h1 class="font-headline text-headline-lg">Private Case Access Required</h1>
+                  <p class="text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    ${escapeHtml(gate.error || 'This case is private. You must accept a direct invitation or redeem a valid invite code to view it.')}
+                  </p>
+                </div>
+                <div class="flex flex-wrap items-center gap-gutter-sm">
+                  <button type="button" onclick="navigate('invite-gate')" class="flex-1 inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-lg">
+                    <span class="material-symbols-outlined text-title-md" aria-hidden="true">vpn_key</span>
+                    <span>Enter Invite Code</span>
+                  </button>
+                  <button type="button" onclick="navigate('cases')" class="px-gutter-md py-gutter-sm rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-label text-label-lg">
+                    Back to Cases
+                  </button>
+                </div>
+              `}
+            </div>
+          </main>
+        </div>
+      `;
+    }
+
     function renderCaseOverview() {
+      if (state.privateCaseGate) return renderPrivateCaseGateScreen();
       const c = getActiveCase();
+      if (!c) {
+        return `
+          <div class="min-h-[1024px] relative flex flex-col z-10">
+            ${renderAuthHeader('cases')}
+            <main class="flex-1 flex flex-col items-center justify-center px-page-margin py-section">
+              <div class="w-full max-w-md rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-xl text-center flex flex-col items-center gap-gutter-md">
+                <span class="material-symbols-outlined text-4xl text-crimson-leak" aria-hidden="true">error_outline</span>
+                <h1 class="font-headline text-headline-md">Case Unavailable</h1>
+                <p class="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">${escapeHtml((state.pageLoadError && state.pageLoadError.message) || 'Sorry, this case could not be loaded right now.')}</p>
+                <div class="flex items-center gap-gutter-sm">
+                  <button type="button" onclick="if(typeof retryCurrentPageLoad==='function') retryCurrentPageLoad();" class="px-gutter-md py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm">Try Again</button>
+                  <button type="button" onclick="navigate('cases')" class="px-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-label text-label-sm">Back to Cases</button>
+                </div>
+              </div>
+            </main>
+          </div>
+        `;
+      }
       const isSignedIn = !!(db.session && db.session.signedIn);
       const diffColor = c.difficulty === 'EASY'
         ? 'text-emerald-heap border-emerald-heap/50 bg-emerald-heap/10'
@@ -10142,44 +10394,145 @@
       `;
     }
 
+    function renderManageInvitesSection(inStudio) {
+      const ownedCases = (db.cases || []).filter(c => c.visibility === 'PRIVATE' || (db.session?.user && (c.creatorId === db.session.user.id || c.creator === db.session.user.handle)));
+      const mc = state.manageInvitesCase;
+      const invites = Array.isArray(state.manageInvitesList) ? state.manageInvitesList : [];
+      const shareUrl = mc && mc.inviteCode ? `${window.location.origin}/invite?code=${encodeURIComponent(mc.inviteCode)}` : '';
+
+      const statusBadge = (s) => {
+        if (s === 'ACCEPTED') return '<span class="px-2 py-0.5 rounded bg-emerald-heap/10 text-emerald-heap border border-emerald-heap/40">ACCEPTED</span>';
+        if (s === 'PENDING') return '<span class="px-2 py-0.5 rounded bg-amber-ai/10 text-amber-ai border border-amber-ai/40">PENDING</span>';
+        if (s === 'DECLINED') return '<span class="px-2 py-0.5 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant border border-light-outline dark:border-dark-outline">DECLINED</span>';
+        return '<span class="px-2 py-0.5 rounded bg-crimson-leak/10 text-crimson-leak border border-crimson-leak/40">REVOKED</span>';
+      };
+
+      return `
+        <main class="flex-1 max-w-4xl w-full mx-auto px-page-margin py-gutter-lg flex flex-col gap-gutter-lg">
+          <div class="flex flex-wrap items-center justify-between gap-gutter-sm">
+            <div>
+              ${inStudio
+                ? `<button type="button" onclick="setStudioSubPage('cases-list')" class="font-mono text-mono-sm text-cyan-stack hover:underline">&lt;- Cases / Problems</button>`
+                : `<a href="/studio" onclick="event.preventDefault(); navigate('studio');" class="font-mono text-mono-sm text-cyan-stack hover:underline">&lt;- Creator Studio</a>`}
+              <h1 class="font-headline text-headline-lg mt-1">Manage Private Invites${mc ? ` · ${escapeHtml(mc.title)}` : ''}</h1>
+            </div>
+            <div class="flex flex-wrap items-center gap-gutter-xs">
+              <select aria-label="Select case to manage invites" onchange="if(this.value) openManageInvitesForCase(this.value);" class="rounded px-gutter-sm py-gutter-xs bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-mono-sm">
+                ${ownedCases.length === 0 ? '<option value="">No authored cases yet</option>' : ownedCases.map(c => `
+                  <option value="${escapeHtml(c.id)}" ${mc && mc.id === c.id ? 'selected' : ''}>${escapeHtml(c.title)} (${c.visibility})</option>
+                `).join('')}
+              </select>
+            </div>
+          </div>
+
+          ${state.manageInvitesLoading ? `
+            <div class="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-xl text-center font-mono text-mono-sm text-cyan-stack">
+              Loading case invite roster and link policy...
+            </div>
+          ` : !mc ? `
+            <div class="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-xl text-center text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              Select one of your private cases above to manage direct invites and shareable invite links.
+            </div>
+          ` : `
+            <!-- Shareable Invite Link & Expiration / Max-Uses Policy -->
+            <section class="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-lg flex flex-col gap-gutter-md">
+              <div class="flex flex-wrap items-center justify-between gap-gutter-sm">
+                <div>
+                  <h2 class="font-title text-title-md">Shareable Invite Link &amp; Access Policy</h2>
+                  <p class="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    Solvers who redeem this link receive a durable ACCEPTED grant until explicitly revoked.
+                  </p>
+                </div>
+                <span class="font-mono text-mono-sm px-2.5 py-1 rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline tabular-nums">
+                  Uses: ${mc.inviteUsesCount || 0}${mc.inviteMaxUses ? ` / ${mc.inviteMaxUses}` : ' (unlimited)'}
+                </span>
+              </div>
+
+              <div class="flex flex-wrap items-center gap-gutter-sm">
+                <input type="text" readonly value="${escapeHtml(shareUrl)}" class="flex-1 min-w-[220px] rounded px-gutter-md py-gutter-sm bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline font-mono text-mono-sm text-cyan-stack" />
+                <button type="button" onclick="copyTextToClipboard('${escapeHtml(shareUrl)}', 'Copied Invite Link (${escapeHtml(mc.inviteCode)}) ✓')" class="inline-flex items-center gap-1 px-gutter-md py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm">
+                  <span class="material-symbols-outlined text-label-sm" aria-hidden="true">content_copy</span>
+                  <span>Copy Link</span>
+                </button>
+                <button type="button" onclick="rotateCaseInviteCode()" class="inline-flex items-center gap-1 px-gutter-md py-gutter-sm rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-amber-ai/50 text-amber-ai font-label text-label-sm hover:border-amber-ai">
+                  <span class="material-symbols-outlined text-label-sm" aria-hidden="true">autorenew</span>
+                  <span>Rotate Code</span>
+                </button>
+              </div>
+
+              <div class="grid grid-cols-1 md:grid-cols-3 gap-gutter-sm pt-2 border-t border-light-outline-variant dark:border-dark-outline-variant items-end">
+                <label class="flex flex-col gap-1 text-label-sm">
+                  <span class="text-light-on-surface-variant dark:text-dark-on-surface-variant">Expiration (Optional)</span>
+                  <input type="datetime-local" value="${escapeHtml(state.manageInvitesExpiresAt || '')}" oninput="state.manageInvitesExpiresAt=this.value" class="rounded px-gutter-sm py-gutter-xs bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-mono-sm" />
+                </label>
+                <label class="flex flex-col gap-1 text-label-sm">
+                  <span class="text-light-on-surface-variant dark:text-dark-on-surface-variant">Max Uses Cap (Optional)</span>
+                  <input type="number" min="1" max="1000" placeholder="Unlimited" value="${escapeHtml(state.manageInvitesMaxUses || '')}" oninput="state.manageInvitesMaxUses=this.value" class="rounded px-gutter-sm py-gutter-xs bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-mono-sm" />
+                </label>
+                <button type="button" onclick="saveCaseInviteSettings()" class="px-gutter-md py-gutter-xs rounded bg-light-surface-container-high dark:bg-dark-surface-container-high border border-cyan-stack/60 text-cyan-stack font-label text-label-sm hover:border-cyan-stack h-[38px]">
+                  Save Link Policy
+                </button>
+              </div>
+            </section>
+
+            <!-- Direct Invites (@handle or email) & Live Roster -->
+            <section class="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-lg flex flex-col gap-gutter-md">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h2 class="font-title text-title-md">Direct Invites &amp; Authorized Solvers (${invites.length})</h2>
+                <span class="font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">Unregistered emails auto-bind on first sign-in</span>
+              </div>
+
+              <form onsubmit="event.preventDefault(); sendUserInvite();" class="flex flex-wrap gap-gutter-sm">
+                <input type="text" value="${escapeHtml(state.inviteInput || '')}" oninput="state.inviteInput=this.value" placeholder="Invite by @handle or email address..." class="flex-1 min-w-[220px] rounded px-gutter-md py-gutter-sm bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-mono-sm" />
+                <select aria-label="Invite Role" onchange="state.inviteRole=this.value" class="rounded px-gutter-sm py-gutter-sm bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-mono-sm">
+                  <option value="Solver" ${(state.inviteRole || 'Solver') === 'Solver' ? 'selected' : ''}>Solver</option>
+                  <option value="Reviewer" ${state.inviteRole === 'Reviewer' ? 'selected' : ''}>Reviewer</option>
+                </select>
+                <button type="submit" class="px-gutter-md py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm">Send Invite</button>
+              </form>
+
+              <div class="divide-y divide-light-outline-variant dark:divide-dark-outline-variant font-mono text-mono-sm">
+                ${invites.length === 0 ? `
+                  <div class="py-gutter-md text-center text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    No invites issued for this case yet.
+                  </div>
+                ` : invites.map((inv) => {
+                  const target = inv.email || inv.handle;
+                  return `
+                    <div class="py-gutter-sm flex flex-wrap items-center justify-between gap-2">
+                      <div class="flex flex-col">
+                        <div class="flex items-center gap-2">
+                          <span class="text-light-on-surface dark:text-dark-on-surface">${escapeHtml(inv.handle)}</span>
+                          ${inv.email && inv.email !== inv.handle ? `<span class="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">(${escapeHtml(inv.email)})</span>` : ''}
+                        </div>
+                        <span class="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant">${escapeHtml(inv.role || 'Solver')} · via ${escapeHtml(inv.source || 'DIRECT')}${!inv.userId ? ' · Awaiting sign-up' : ''}</span>
+                      </div>
+                      <div class="flex items-center gap-gutter-sm">
+                        ${statusBadge(inv.status)}
+                        ${inv.status === 'PENDING' || inv.status === 'ACCEPTED' ? `
+                          <button type="button" onclick="revokeUserInvite('${escapeHtml(inv.id)}')" class="text-crimson-leak hover:underline">Revoke</button>
+                        ` : `
+                          <button type="button" onclick="sendUserInvite('${escapeHtml(target)}', '${escapeHtml(inv.role || 'Solver')}')" class="text-cyan-stack hover:underline">Re-invite</button>
+                        `}
+                      </div>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            </section>
+          `}
+        </main>
+      `;
+    }
+
     function renderManageInvites() {
       return `
         <div class="min-h-[1024px] relative flex flex-col z-10">
           ${renderAuthHeader('studio')}
-          <main class="flex-1 max-w-4xl w-full mx-auto px-page-margin py-gutter-lg flex flex-col gap-gutter-lg">
-            <div class="flex items-center justify-between">
-              <div>
-                <a href="#studio" onclick="event.preventDefault(); navigate('studio');" class="font-mono text-mono-sm text-cyan-stack hover:underline">&lt;- Creator Studio</a>
-                <h1 class="font-headline text-headline-lg mt-1">Manage Invites · Lab 4: Cyclic Pointer Trap</h1>
-              </div>
-              <button onclick="showToast('Copied Invite Link: https://codearena.app/cases/join/CA-8X2K ✓')" class="px-gutter-md py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm">Copy Invite Link (CA-8X2K)</button>
-            </div>
-
-            <div class="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-lg flex flex-col gap-gutter-md">
-              <div class="flex gap-gutter-sm">
-                <input type="text" value="${state.inviteInput}" oninput="state.inviteInput=this.value" placeholder="Invite by @handle or email..." class="flex-1 rounded px-gutter-md py-gutter-sm bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-mono-sm" />
-                <button onclick="sendUserInvite()" class="px-gutter-md py-gutter-sm rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm">Send Invite</button>
-              </div>
-              <div class="divide-y divide-light-outline-variant dark:divide-dark-outline-variant font-mono text-mono-sm">
-                ${db.invites.map((inv, idx) => `
-                  <div class="py-gutter-sm flex items-center justify-between">
-                    <div>
-                      <span class="text-light-on-surface dark:text-dark-on-surface">${inv.handle}</span>
-                      <span class="ml-2 text-light-on-surface-variant dark:text-dark-on-surface-variant">· ${inv.role}</span>
-                    </div>
-                    <div class="flex items-center gap-gutter-sm">
-                      <span class="${inv.status==='ACCEPTED' ? 'text-emerald-heap' : 'text-amber-ai'}">${inv.status}</span>
-                      <button onclick="revokeUserInvite(${idx})" class="text-crimson-leak hover:underline">Revoke</button>
-                    </div>
-                  </div>
-                `).join('')}
-              </div>
-            </div>
-          </main>
+          ${renderManageInvitesSection(false)}
         </div>
       `;
     }
-
     // =========================================================================
     // 17. MODALS (Party Case Explorer, Sandbox AI, Arena AI, Expanded IDEs, Inspector, Command Palette)
     // =========================================================================

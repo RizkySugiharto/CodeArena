@@ -693,3 +693,46 @@ test('All code-editing and code-viewing HTML pages load lang-engines.js, intelli
     assert.ok(iLang > 0 && iInt > iLang && iIde > iInt, `${page} must load lang-engines.js -> intellisense.js -> ide-editor.js in order`);
   }
 });
+
+test('Cases tab normalization and secure invite code generation', async () => {
+  const { normalizeCasesTab } = await import('../src/lib/queries.js');
+  const { generateSecureInviteCode } = await import('../src/routes/cases.js');
+
+  assert.equal(normalizeCasesTab(undefined), 'all');
+  assert.equal(normalizeCasesTab('Crime Scene Specials'), 'crime-scene');
+  assert.equal(normalizeCasesTab('crime-scene'), 'crime-scene');
+  assert.equal(normalizeCasesTab('In Progress (3)'), 'in-progress');
+  assert.equal(normalizeCasesTab('in-progress'), 'in-progress');
+  assert.equal(normalizeCasesTab('Invited to Me'), 'invited');
+  assert.equal(normalizeCasesTab('invited'), 'invited');
+  assert.equal(normalizeCasesTab('My Created'), 'created');
+  assert.equal(normalizeCasesTab('created'), 'created');
+
+  const code1 = generateSecureInviteCode();
+  const code2 = generateSecureInviteCode();
+  assert.match(code1, /^CA-[A-F0-9]{8}$/);
+  assert.notEqual(code1, code2);
+});
+
+test('Removed redundant /invites/received endpoint and Cases page Create Case button', () => {
+  const casesRouteSrc = readFileSync(join(process.cwd(), 'src/routes/cases.ts'), 'utf8');
+  const apiClientSrc = readFileSync(join(process.cwd(), 'public/assets/api.js'), 'utf8');
+  const bridgeSrc = readFileSync(join(process.cwd(), 'public/api-bridge.js'), 'utf8');
+  const appSrc = readFileSync(join(process.cwd(), 'public/app.js'), 'utf8');
+
+  assert.ok(!casesRouteSrc.includes('/invites/received'), 'Redundant /invites/received route must be removed');
+  assert.ok(!apiClientSrc.includes('listReceivedInvites'), 'listReceivedInvites client helper must be removed');
+  assert.ok(!bridgeSrc.includes('listReceivedInvites'), 'api-bridge must not call listReceivedInvites');
+
+  const rcStart = appSrc.indexOf('function renderCases()');
+  const rcEnd = appSrc.indexOf('15. ARENA EXECUTION HANDLERS', rcStart);
+  const rcBody = appSrc.slice(rcStart, rcEnd);
+  assert.ok(!rcBody.includes('openStudioNewCaseForm'), 'Create Case button must be removed from /cases');
+  assert.ok(!rcBody.includes('>Create Case<'), 'Create Case label must be removed from /cases');
+  assert.ok(rcBody.includes('selectCasesTab'), 'Cases tabs must trigger SQL-filtered API fetches');
+
+  const rdStart = appSrc.indexOf('function renderDrawer()');
+  const rdEnd = appSrc.indexOf('LESSONS CATALOG PAGE', rdStart);
+  const rdBody = appSrc.slice(rdStart, rdEnd);
+  assert.ok(rdBody.includes('refreshNotificationsDrawer()'), 'Notification drawer must include single-endpoint reload button');
+});

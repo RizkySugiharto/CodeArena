@@ -1,11 +1,13 @@
+import { randomBytes } from 'node:crypto';
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import { z } from 'zod';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import { getDb, schema } from '../db/index.js';
 import type { SupportedLanguage } from '../db/schema.js';
 import { requireAuth, type AppVariables } from '../middleware/auth.js';
+import { createRateLimiter } from '../middleware/security.js';
 import {
   DEFAULT_SUITE_TIME_LIMITS,
   normalizeSuiteLimits,
@@ -13,9 +15,27 @@ import {
   validateTestGenerator,
 } from '../lib/testkit.js';
 import { jsonWithEtag, parsePagination } from '../lib/http.js';
-import { queryLeanCases } from '../lib/queries.js';
+import {
+  checkPrivateCaseAccess,
+  loadSessionBundle,
+  normalizeCasesTab,
+  queryCasesTabCounts,
+  queryLeanCases,
+} from '../lib/queries.js';
 
 export const casesRoutes = new Hono<{ Variables: AppVariables }>();
+
+
+
+const inviteCodeLimiter = createRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 15,
+  keyPrefix: 'invite-code',
+});
+
+export function generateSecureInviteCode(): string {
+  return `CA-${randomBytes(4).toString('hex').toUpperCase()}`;
+}
 
 const languageEnum = z.enum(['javascript', 'python', 'typescript', 'cpp']);
 
@@ -35,7 +55,8 @@ function formatRelativeTime(d: Date | string | null | undefined): string | undef
 
 function toCaseDto(
   item: typeof schema.cases.$inferSelect,
-  userDraftsForCase: Array<typeof schema.caseDrafts.$inferSelect> = []
+  userDraftsForCase: Array<typeof schema.caseDrafts.$inferSelect> = [],
+  includePrivateInviteMeta = true
 ) {
   const availableLanguages: SupportedLanguage[] =
     Array.isArray(item.availableLanguages) && item.availableLanguages.length > 0
@@ -93,7 +114,11 @@ function toCaseDto(
     draftsByLang,
     crimeScene: item.crimeScene,
     visibility: item.visibility,
-    inviteCode: item.inviteCode,
+    inviteCode: includePrivateInviteMeta ? item.inviteCode : undefined,
+    inviteExpiresAt:
+      includePrivateInviteMeta && item.inviteExpiresAt ? item.inviteExpiresAt.toISOString() : null,
+    inviteMaxUses: includePrivateInviteMeta ? (item.inviteMaxUses ?? null) : null,
+    inviteUsesCount: includePrivateInviteMeta ? item.inviteUsesCount : 0,
     solversCount: item.solversCount,
     passRate: item.passRate,
     status: activeDraft?.status ?? 'UNSOLVED',
@@ -227,11 +252,6 @@ const submitSchema = z.object({
   partyCode: z.string().optional(),
 });
 
-const inviteSchema = z.object({
-  handle: z.string().trim().min(2).max(50),
-  role: z.enum(['Solver', 'Reviewer']).default('Solver'),
-});
-
 function slugify(input: string): string {
   return input
     .toLowerCase()
@@ -271,20 +291,61 @@ async function computeNextStreak(userId: string) {
 casesRoutes.get('/', async (c) => {
   const user = c.get('user');
   const { limit, offset } = parsePagination(c, 20, 100);
-  const page = await queryLeanCases({
-    user,
-    limit,
-    offset,
-    search: c.req.query('search'),
-    difficulty: c.req.query('difficulty'),
-    status: c.req.query('status'),
-    visibility: c.req.query('visibility'),
-    mine: c.req.query('mine') === '1' || c.req.query('mine') === 'true',
-    sort: c.req.query('sort'),
-  });
+  const mine = c.req.query('mine') === '1' || c.req.query('mine') === 'true';
+  const tab = mine ? 'created' : normalizeCasesTab(c.req.query('tab'));
+  const includeBootstrap = c.req.query('include') === 'bootstrap';
+  const search = c.req.query('q') ?? c.req.query('search');
 
-  const payload = { cases: page.items, ...page };
-  if (!user) {
+  const [page, tabCounts, session] = await Promise.all([
+    queryLeanCases({
+      user,
+      tab,
+      limit,
+      offset,
+      search,
+      difficulty: c.req.query('difficulty'),
+      status: c.req.query('status'),
+      language: c.req.query('language'),
+      visibility: c.req.query('visibility'),
+      mine,
+      sort: c.req.query('sort'),
+    }),
+    queryCasesTabCounts(user),
+    includeBootstrap ? loadSessionBundle(user) : Promise.resolve(null),
+  ]);
+
+  let recommendedCase: Record<string, unknown> | null | undefined;
+  if (includeBootstrap) {
+    recommendedCase =
+      page.items.find((x) => x.visibility === 'PUBLIC' && x.status !== 'SOLVED') || null;
+    if (!recommendedCase) {
+      const recPage = await queryLeanCases({
+        user,
+        tab: 'all',
+        limit: 1,
+        offset: 0,
+        status: user ? 'UNSOLVED' : undefined,
+      });
+      recommendedCase = recPage.items[0] || page.items[0] || null;
+    }
+  }
+
+  const payload = {
+    cases: page.items,
+    ...page,
+    tab,
+    tabCounts,
+    ...(includeBootstrap
+      ? {
+          session,
+          viewer: session?.user ?? null,
+          unreadNotificationCount: session?.unreadNotifications ?? 0,
+          recommendedCase,
+        }
+      : {}),
+  };
+
+  if (!user && !includeBootstrap) {
     return jsonWithEtag(c, payload, {
       cacheControl: 'public, max-age=30, stale-while-revalidate=60',
     });
@@ -300,46 +361,200 @@ casesRoutes.get('/invites/mine', requireAuth, async (c) => {
     .from(schema.caseInvites)
     .where(eq(schema.caseInvites.inviterId, user.id))
     .orderBy(desc(schema.caseInvites.createdAt))
-    .limit(50);
+    .limit(100);
 
   return c.json({
     invites: rows.map((inv) => ({
       id: inv.id,
       caseId: inv.caseId,
-      handle: inv.inviteeHandle,
+      userId: inv.inviteeUserId,
+      handle: inv.inviteeHandle || inv.inviteeEmail || '(pending email)',
+      email: inv.inviteeEmail,
+      source: inv.source,
       status: inv.status,
       role: inv.role,
+      respondedAt: inv.respondedAt ? inv.respondedAt.toISOString() : null,
+      createdAt: inv.createdAt.toISOString(),
     })),
   });
 });
 
-casesRoutes.get('/invites/received', requireAuth, async (c) => {
-  const user = c.get('user')!;
+// Live non-sensitive metadata preview for /invite?code=... (anti-enumeration rate-limited)
+casesRoutes.get('/invites/preview/:code', inviteCodeLimiter, async (c) => {
+  const code = c.req.param('code').trim().toUpperCase();
+  const user = c.get('user');
   const db = getDb();
-  const rows = await db
-    .select({
-      caseRow: schema.cases,
-      inviteId: schema.caseInvites.id,
-      inviteStatus: schema.caseInvites.status,
-      inviteRole: schema.caseInvites.role,
-      invitedAt: schema.caseInvites.createdAt,
-    })
-    .from(schema.caseInvites)
-    .innerJoin(schema.cases, eq(schema.caseInvites.caseId, schema.cases.id))
-    .where(eq(schema.caseInvites.inviteeHandle, user.handle))
-    .orderBy(desc(schema.caseInvites.createdAt))
-    .limit(50);
 
-  const cases = rows.map((r) => ({
-    ...toCaseDto(r.caseRow),
-    inviteId: r.inviteId,
-    inviteStatus: r.inviteStatus,
-    inviteRole: r.inviteRole,
-    invitedAt: r.invitedAt,
-  }));
+  const [caseRow] = await db
+    .select()
+    .from(schema.cases)
+    .where(eq(schema.cases.inviteCode, code))
+    .limit(1);
 
-  return c.json({ cases, count: cases.length });
+  if (!caseRow || caseRow.visibility !== 'PRIVATE') {
+    return c.json(
+      { valid: false, status: 'INVALID', error: 'Invite code not found or no longer active.' },
+      404
+    );
+  }
+
+  const isCreator = Boolean(
+    user && (caseRow.creatorId === user.id || caseRow.creatorHandle === user.handle)
+  );
+
+  let existingInvite: typeof schema.caseInvites.$inferSelect | undefined;
+  if (user && !isCreator) {
+    const normalizedEmail = user.email.trim().toLowerCase();
+    [existingInvite] = await db
+      .select()
+      .from(schema.caseInvites)
+      .where(
+        and(
+          eq(schema.caseInvites.caseId, caseRow.id),
+          or(
+            eq(schema.caseInvites.inviteeUserId, user.id),
+            eq(schema.caseInvites.inviteeHandle, user.handle),
+            sql`lower(${schema.caseInvites.inviteeEmail}) = ${normalizedEmail}`
+          )!
+        )
+      )
+      .limit(1);
+  }
+
+  const expired = Boolean(
+    caseRow.inviteExpiresAt && new Date(caseRow.inviteExpiresAt).getTime() <= Date.now()
+  );
+  const maxReached = Boolean(
+    caseRow.inviteMaxUses !== null &&
+      caseRow.inviteMaxUses !== undefined &&
+      caseRow.inviteUsesCount >= caseRow.inviteMaxUses
+  );
+
+  let status: 'VALID' | 'EXPIRED' | 'MAX_USES_REACHED' | 'REVOKED' | 'ALREADY_JOINED' = 'VALID';
+  if (isCreator || existingInvite?.status === 'ACCEPTED') status = 'ALREADY_JOINED';
+  else if (existingInvite?.status === 'REVOKED') status = 'REVOKED';
+  else if (expired) status = 'EXPIRED';
+  else if (maxReached) status = 'MAX_USES_REACHED';
+
+  return c.json({
+    valid: status === 'VALID' || status === 'ALREADY_JOINED',
+    status,
+    requiresAuth: !user,
+    preview: {
+      caseId: caseRow.id,
+      slug: caseRow.slug,
+      title: caseRow.title,
+      description: caseRow.description,
+      creator: caseRow.creatorHandle,
+      difficulty: caseRow.difficulty,
+      xp: caseRow.xp,
+      solversCount: caseRow.solversCount,
+      availableLanguages: caseRow.availableLanguages,
+      inviteCode: caseRow.inviteCode,
+      expiresAt: caseRow.inviteExpiresAt ? caseRow.inviteExpiresAt.toISOString() : null,
+      maxUses: caseRow.inviteMaxUses ?? null,
+      usesCount: caseRow.inviteUsesCount,
+    },
+  });
 });
+
+const respondInviteSchema = z.object({
+  action: z.enum(['ACCEPT', 'DECLINE']),
+});
+
+// Atomic invite accept/decline + mark corresponding notification as read
+casesRoutes.post(
+  '/invites/:inviteId/respond',
+  requireAuth,
+  zValidator('json', respondInviteSchema),
+  async (c) => {
+    const user = c.get('user')!;
+    const inviteId = c.req.param('inviteId');
+    const { action } = c.req.valid('json');
+    const db = getDb();
+    const normalizedEmail = user.email.trim().toLowerCase();
+
+    const txResult = await db.transaction(async (tx) => {
+      const [inv] = await tx
+        .select()
+        .from(schema.caseInvites)
+        .where(
+          and(
+            eq(schema.caseInvites.id, inviteId),
+            or(
+              eq(schema.caseInvites.inviteeUserId, user.id),
+              eq(schema.caseInvites.inviteeHandle, user.handle),
+              sql`lower(${schema.caseInvites.inviteeEmail}) = ${normalizedEmail}`
+            )!
+          )
+        )
+        .limit(1);
+
+      if (!inv) {
+        return { ok: false as const, http: 404 as const, error: 'Invite not found.' };
+      }
+      if (inv.status === 'REVOKED') {
+        return {
+          ok: false as const,
+          http: 403 as const,
+          error: 'This private case invite was revoked by the creator.',
+        };
+      }
+
+      const nextStatus = action === 'ACCEPT' ? 'ACCEPTED' : 'DECLINED';
+      const [updated] = await tx
+        .update(schema.caseInvites)
+        .set({
+          inviteeUserId: user.id,
+          inviteeHandle: user.handle,
+          inviteeEmail: normalizedEmail,
+          status: nextStatus,
+          respondedAt: new Date(),
+        })
+        .where(eq(schema.caseInvites.id, inv.id))
+        .returning();
+
+      await tx
+        .update(schema.notifications)
+        .set({ unread: false })
+        .where(
+          and(
+            eq(schema.notifications.userId, user.id),
+            or(
+              eq(schema.notifications.inviteId, inv.id),
+              and(
+                eq(schema.notifications.targetCaseId, inv.caseId),
+                eq(schema.notifications.type, 'PRIVATE CASE INVITE')
+              )
+            )!
+          )
+        );
+
+      const [unreadRow] = await tx
+        .select({ count: sql<number>`count(*)::int` })
+        .from(schema.notifications)
+        .where(and(eq(schema.notifications.userId, user.id), eq(schema.notifications.unread, true)));
+
+      return {
+        ok: true as const,
+        invite: updated,
+        unreadCount: unreadRow?.count ?? 0,
+      };
+    });
+
+    if (!txResult.ok) {
+      return c.json({ error: txResult.error }, txResult.http);
+    }
+
+    return c.json({
+      ok: true,
+      inviteId: txResult.invite.id,
+      caseId: txResult.invite.caseId,
+      status: txResult.invite.status,
+      unreadCount: txResult.unreadCount,
+    });
+  }
+);
 
 casesRoutes.post('/validate-tests', zValidator('json', validateTestsSchema), async (c) => {
   const body = c.req.valid('json');
@@ -398,22 +613,37 @@ casesRoutes.get('/:idOrSlug', async (c) => {
 
   if (!row) return c.json({ error: 'Case not found' }, 404);
 
-  if (row.visibility === 'PRIVATE') {
-    const isOwner = user && (row.creatorId === user.id || row.creatorHandle === user.handle);
-    if (!isOwner) {
-      if (!user) return c.json({ error: 'Private case requires authentication' }, 401);
-      const [invite] = await db
-        .select()
-        .from(schema.caseInvites)
-        .where(
-          and(
-            eq(schema.caseInvites.caseId, row.id),
-            eq(schema.caseInvites.inviteeHandle, user.handle)
-          )
-        )
-        .limit(1);
-      if (!invite) return c.json({ error: 'Access denied to private case' }, 403);
+  const access = await checkPrivateCaseAccess(row, user);
+  if (!access.allowed) {
+    if (access.reason === 'UNAUTHENTICATED') {
+      return c.json(
+        { error: 'Sign in required to access this private case.', code: 'PRIVATE_AUTH_REQUIRED' },
+        401
+      );
     }
+    if (access.reason === 'PENDING_INVITE') {
+      return c.json(
+        {
+          error: 'You have a pending invite for this private case. Accept it to unlock access.',
+          code: 'PENDING_INVITE',
+          pendingInvite: access.pendingInvite,
+          preview: {
+            id: row.id,
+            slug: row.slug,
+            title: row.title,
+            creator: row.creatorHandle,
+            difficulty: row.difficulty,
+            xp: row.xp,
+            availableLanguages: row.availableLanguages,
+          },
+        },
+        403
+      );
+    }
+    return c.json(
+      { error: 'Access restricted to invited solvers.', code: 'PRIVATE_FORBIDDEN' },
+      403
+    );
   }
 
   const userDrafts = user
@@ -423,7 +653,10 @@ casesRoutes.get('/:idOrSlug', async (c) => {
         .where(and(eq(schema.caseDrafts.userId, user.id), eq(schema.caseDrafts.caseId, row.id)))
     : [];
 
-  return c.json({ case: toCaseDto(row, userDrafts) });
+  const isCreator = Boolean(
+    user && (row.creatorId === user.id || row.creatorHandle === user.handle)
+  );
+  return c.json({ case: toCaseDto(row, userDrafts, isCreator) });
 });
 
 // Select programming language on Case Overview:
@@ -445,6 +678,11 @@ casesRoutes.post(
       .where(eq(schema.cases.id, caseId))
       .limit(1);
     if (!caseRow) return c.json({ error: 'Case not found' }, 404);
+
+    const access = await checkPrivateCaseAccess(caseRow, user);
+    if (!access.allowed) {
+      return c.json({ error: 'Access denied to private case' }, 403);
+    }
 
     const available =
       Array.isArray(caseRow.availableLanguages) && caseRow.availableLanguages.length > 0
@@ -526,6 +764,11 @@ casesRoutes.get('/:id/solutions', requireAuth, async (c) => {
     .limit(1);
   if (!caseRow) return c.json({ error: 'Case not found' }, 404);
 
+  const access = await checkPrivateCaseAccess(caseRow, user);
+  if (!access.allowed) {
+    return c.json({ error: 'Access denied to private case' }, 403);
+  }
+
   const userDrafts = await db
     .select()
     .from(schema.caseDrafts)
@@ -573,7 +816,7 @@ casesRoutes.post('/', requireAuth, zValidator('json', upsertCaseSchema), async (
 
   const id = body.id && body.id.startsWith('case_') ? body.id : `case_${nanoid(10)}`;
   const slug = body.slug?.trim() || `${slugify(body.title)}-${nanoid(4).toLowerCase()}`;
-  const inviteCode = body.inviteCode?.trim() || `CA-${nanoid(4).toUpperCase()}`;
+  const inviteCode = body.inviteCode?.trim().toUpperCase() || generateSecureInviteCode();
   const defaultLang = body.availableLanguages[0] || 'javascript';
 
   const starterCodeByLang = {
@@ -791,7 +1034,11 @@ casesRoutes.patch('/:id', requireAuth, zValidator('json', upsertCaseSchema.parti
       ...(body.availableLanguages !== undefined ? { availableLanguages: body.availableLanguages } : {}),
       ...(body.crimeScene !== undefined ? { crimeScene: body.crimeScene } : {}),
       ...(body.visibility !== undefined ? { visibility: body.visibility } : {}),
-      ...(body.inviteCode !== undefined ? { inviteCode: body.inviteCode } : {}),
+      ...(body.inviteCode !== undefined
+        ? { inviteCode: body.inviteCode.trim().toUpperCase() }
+        : body.visibility === 'PRIVATE' && !existing.inviteCode
+          ? { inviteCode: generateSecureInviteCode() }
+          : {}),
       ...(body.randomTestConfig !== undefined ? { randomTestConfig: body.randomTestConfig } : {}),
       starterCode: body.starterCode ?? nextStarterByLang[defaultLang] ?? existing.starterCode,
       solutionCode: body.solutionCode ?? nextSolutionByLang[defaultLang] ?? existing.solutionCode,
@@ -838,6 +1085,22 @@ casesRoutes.put('/:id/draft', requireAuth, zValidator('json', draftSchema), asyn
   const body = c.req.valid('json');
   const db = getDb();
 
+  const [caseRow] = await db
+    .select({
+      id: schema.cases.id,
+      visibility: schema.cases.visibility,
+      creatorId: schema.cases.creatorId,
+      creatorHandle: schema.cases.creatorHandle,
+    })
+    .from(schema.cases)
+    .where(eq(schema.cases.id, caseId))
+    .limit(1);
+  if (!caseRow) return c.json({ error: 'Case not found' }, 404);
+  const access = await checkPrivateCaseAccess(caseRow, user);
+  if (!access.allowed) {
+    return c.json({ error: 'Access denied to private case' }, 403);
+  }
+
   await db
     .insert(schema.caseDrafts)
     .values({
@@ -872,6 +1135,11 @@ casesRoutes.post('/:id/submit', requireAuth, zValidator('json', submitSchema), a
     .where(eq(schema.cases.id, caseId))
     .limit(1);
   if (!caseRow) return c.json({ error: 'Case not found' }, 404);
+
+  const access = await checkPrivateCaseAccess(caseRow, user);
+  if (!access.allowed) {
+    return c.json({ error: 'Access denied to private case' }, 403);
+  }
 
   const [existingDraft] = await db
     .select()
@@ -1007,90 +1275,452 @@ casesRoutes.post('/:id/submit', requireAuth, zValidator('json', submitSchema), a
   });
 });
 
-casesRoutes.post('/:id/invite', requireAuth, zValidator('json', inviteSchema), async (c) => {
+const directInviteSchema = z
+  .object({
+    target: z.string().trim().min(2).max(120).optional(),
+    handle: z.string().trim().min(2).max(120).optional(),
+    role: z.enum(['Solver', 'Reviewer']).default('Solver'),
+  })
+  .refine((d) => Boolean(d.target || d.handle), {
+    message: 'Provide a @handle or email address.',
+  });
+
+const inviteSettingsSchema = z.object({
+  rotateCode: z.boolean().optional(),
+  inviteExpiresAt: z.string().datetime().nullable().optional(),
+  inviteMaxUses: z.number().int().min(1).max(1000).nullable().optional(),
+});
+
+// Creator: List all invites and shareable code policy for a specific case
+casesRoutes.get('/:id/invites', requireAuth, async (c) => {
+  const user = c.get('user')!;
+  const caseId = c.req.param('id');
+  const db = getDb();
+
+  const [caseRow] = await db
+    .select()
+    .from(schema.cases)
+    .where(eq(schema.cases.id, caseId))
+    .limit(1);
+
+  if (!caseRow) return c.json({ error: 'Case not found' }, 404);
+  if (caseRow.creatorId !== user.id && caseRow.creatorHandle !== user.handle) {
+    return c.json({ error: 'Only the case creator can manage invites' }, 403);
+  }
+
+  const rows = await db
+    .select()
+    .from(schema.caseInvites)
+    .where(eq(schema.caseInvites.caseId, caseId))
+    .orderBy(desc(schema.caseInvites.createdAt))
+    .limit(100);
+
+  return c.json({
+    case: {
+      id: caseRow.id,
+      title: caseRow.title,
+      visibility: caseRow.visibility,
+      inviteCode: caseRow.inviteCode,
+      inviteExpiresAt: caseRow.inviteExpiresAt ? caseRow.inviteExpiresAt.toISOString() : null,
+      inviteMaxUses: caseRow.inviteMaxUses ?? null,
+      inviteUsesCount: caseRow.inviteUsesCount,
+    },
+    invites: rows.map((inv) => ({
+      id: inv.id,
+      caseId: inv.caseId,
+      userId: inv.inviteeUserId,
+      handle: inv.inviteeHandle || inv.inviteeEmail || '(pending email)',
+      email: inv.inviteeEmail,
+      role: inv.role,
+      source: inv.source,
+      status: inv.status,
+      respondedAt: inv.respondedAt ? inv.respondedAt.toISOString() : null,
+      createdAt: inv.createdAt.toISOString(),
+    })),
+  });
+});
+
+// Creator: Send direct invite by @handle or email (with allow_invites guard, self-invite block, cap, and re-invite upsert)
+casesRoutes.post('/:id/invite', requireAuth, zValidator('json', directInviteSchema), async (c) => {
   const user = c.get('user')!;
   const caseId = c.req.param('id');
   const body = c.req.valid('json');
+  const rawTarget = (body.target || body.handle || '').trim();
   const db = getDb();
 
-  const handle = body.handle.startsWith('@') ? body.handle : `@${body.handle}`;
-  const [invite] = await db
-    .insert(schema.caseInvites)
-    .values({
-      id: `inv_${nanoid(10)}`,
-      caseId,
-      inviterId: user.id,
-      inviteeHandle: handle,
-      role: body.role,
-      status: 'PENDING',
-    })
-    .returning();
-
-  // Notify invitee if their account exists
-  const [invitee] = await db
+  const [caseRow] = await db
     .select()
-    .from(schema.user)
-    .where(eq(schema.user.handle, handle))
+    .from(schema.cases)
+    .where(eq(schema.cases.id, caseId))
     .limit(1);
-  if (invitee) {
+  if (!caseRow) return c.json({ error: 'Case not found' }, 404);
+  if (caseRow.creatorId !== user.id && caseRow.creatorHandle !== user.handle) {
+    return c.json({ error: 'Only the case creator can invite users' }, 403);
+  }
+
+  const [capRow] = await db
+    .select({ count: sql<number>`count(*)::int` })
+    .from(schema.caseInvites)
+    .where(
+      and(
+        eq(schema.caseInvites.caseId, caseId),
+        inArray(schema.caseInvites.status, ['PENDING', 'ACCEPTED'])
+      )
+    );
+  if ((capRow?.count ?? 0) >= 100) {
+    return c.json({ error: 'Invite limit reached (max 100 active invites per case).' }, 400);
+  }
+
+  const isEmail =
+    rawTarget.includes('@') &&
+    !rawTarget.startsWith('@') &&
+    /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawTarget);
+  const normalizedEmail = isEmail ? rawTarget.toLowerCase() : null;
+  const normalizedHandle = !isEmail
+    ? rawTarget.startsWith('@')
+      ? rawTarget
+      : `@${rawTarget}`
+    : null;
+
+  if (
+    (normalizedEmail && normalizedEmail === user.email.trim().toLowerCase()) ||
+    (normalizedHandle && normalizedHandle.toLowerCase() === user.handle.toLowerCase())
+  ) {
+    return c.json({ error: 'You cannot invite yourself to your own case.' }, 400);
+  }
+
+  const [targetUser] = normalizedEmail
+    ? await db
+        .select()
+        .from(schema.user)
+        .where(sql`lower(${schema.user.email}) = ${normalizedEmail}`)
+        .limit(1)
+    : await db
+        .select()
+        .from(schema.user)
+        .where(sql`lower(${schema.user.handle}) = ${normalizedHandle!.toLowerCase()}`)
+        .limit(1);
+
+  if (!isEmail && !targetUser) {
+    return c.json({ error: `User ${normalizedHandle} was not found.` }, 404);
+  }
+
+  if (targetUser) {
+    if (targetUser.id === user.id) {
+      return c.json({ error: 'You cannot invite yourself to your own case.' }, 400);
+    }
+    const [targetSettings] = await db
+      .select()
+      .from(schema.userSettings)
+      .where(eq(schema.userSettings.userId, targetUser.id))
+      .limit(1);
+    if (targetSettings?.allowInvites === 'NONE') {
+      return c.json(
+        { error: `${targetUser.handle || targetUser.email} has disabled direct invites in Settings.` },
+        403
+      );
+    }
+  }
+
+  const matchCondition = targetUser
+    ? or(
+        eq(schema.caseInvites.inviteeUserId, targetUser.id),
+        ...(targetUser.handle ? [eq(schema.caseInvites.inviteeHandle, targetUser.handle)] : []),
+        sql`lower(${schema.caseInvites.inviteeEmail}) = ${targetUser.email.trim().toLowerCase()}`
+      )!
+    : sql`lower(${schema.caseInvites.inviteeEmail}) = ${normalizedEmail!}`;
+
+  const [existing] = await db
+    .select()
+    .from(schema.caseInvites)
+    .where(and(eq(schema.caseInvites.caseId, caseId), matchCondition))
+    .limit(1);
+
+  if (existing && (existing.status === 'PENDING' || existing.status === 'ACCEPTED')) {
+    return c.json(
+      { error: `User already has a ${existing.status.toLowerCase()} invite for this case.` },
+      409
+    );
+  }
+
+  const now = new Date();
+  let savedInvite: typeof schema.caseInvites.$inferSelect;
+  if (existing) {
+    [savedInvite] = await db
+      .update(schema.caseInvites)
+      .set({
+        inviterId: user.id,
+        inviteeUserId: targetUser?.id ?? existing.inviteeUserId,
+        inviteeHandle: targetUser?.handle ?? normalizedHandle ?? existing.inviteeHandle,
+        inviteeEmail:
+          targetUser?.email.trim().toLowerCase() ?? normalizedEmail ?? existing.inviteeEmail,
+        role: body.role,
+        source: 'DIRECT',
+        status: 'PENDING',
+        respondedAt: null,
+        createdAt: now,
+      })
+      .where(eq(schema.caseInvites.id, existing.id))
+      .returning();
+  } else {
+    [savedInvite] = await db
+      .insert(schema.caseInvites)
+      .values({
+        id: `inv_${nanoid(10)}`,
+        caseId,
+        inviterId: user.id,
+        inviteeUserId: targetUser?.id ?? null,
+        inviteeHandle: targetUser?.handle ?? normalizedHandle ?? null,
+        inviteeEmail: targetUser?.email.trim().toLowerCase() ?? normalizedEmail ?? null,
+        role: body.role,
+        source: 'DIRECT',
+        status: 'PENDING',
+      })
+      .returning();
+  }
+
+  if (targetUser) {
+    await db.insert(schema.notifications).values({
+      id: `notif_${nanoid(10)}`,
+      userId: targetUser.id,
+      type: 'PRIVATE CASE INVITE',
+      color: 'text-cyan-stack',
+      border: 'border-indigo-signal',
+      text: `${user.handle} invited you to solve private case "${caseRow.title}".`,
+      actionLabel: 'Accept',
+      targetPage: 'case-overview',
+      targetCaseId: caseId,
+      inviteId: savedInvite.id,
+      unread: true,
+    });
+  }
+
+  return c.json(
+    {
+      invite: {
+        id: savedInvite.id,
+        caseId: savedInvite.caseId,
+        userId: savedInvite.inviteeUserId,
+        handle: savedInvite.inviteeHandle || savedInvite.inviteeEmail || rawTarget,
+        email: savedInvite.inviteeEmail,
+        role: savedInvite.role,
+        source: savedInvite.source,
+        status: savedInvite.status,
+        respondedAt: null,
+        createdAt: savedInvite.createdAt.toISOString(),
+      },
+      pendingRegistration: !targetUser,
+    },
+    201
+  );
+});
+
+// Creator: Soft-revoke an invite (preserves audit trail & blocks re-entry via shareable link until re-invited)
+casesRoutes.delete('/:id/invite/:inviteId', requireAuth, async (c) => {
+  const user = c.get('user')!;
+  const caseId = c.req.param('id');
+  const inviteId = c.req.param('inviteId');
+  const db = getDb();
+
+  const [caseRow] = await db
+    .select()
+    .from(schema.cases)
+    .where(eq(schema.cases.id, caseId))
+    .limit(1);
+  if (!caseRow) return c.json({ error: 'Case not found' }, 404);
+  if (caseRow.creatorId !== user.id && caseRow.creatorHandle !== user.handle) {
+    return c.json({ error: 'Only the case creator can revoke invites' }, 403);
+  }
+
+  await db
+    .update(schema.caseInvites)
+    .set({ status: 'REVOKED', respondedAt: new Date() })
+    .where(and(eq(schema.caseInvites.id, inviteId), eq(schema.caseInvites.caseId, caseId)));
+
+  return c.json({ ok: true });
+});
+
+// Creator: Update expiration, max-uses cap, and/or rotate shareable invite code (resets uses count to 0)
+casesRoutes.patch(
+  '/:id/invite-settings',
+  requireAuth,
+  zValidator('json', inviteSettingsSchema),
+  async (c) => {
+    const user = c.get('user')!;
+    const caseId = c.req.param('id');
+    const body = c.req.valid('json');
+    const db = getDb();
+
     const [caseRow] = await db
       .select()
       .from(schema.cases)
       .where(eq(schema.cases.id, caseId))
       .limit(1);
-    await db.insert(schema.notifications).values({
-      id: `notif_${nanoid(10)}`,
-      userId: invitee.id,
-      type: 'PRIVATE CASE INVITE',
-      color: 'text-cyan-stack',
-      border: 'border-indigo-signal',
-      text: `${user.handle} invited you to train solo on "${caseRow?.title || 'Private Case'}".`,
-      actionLabel: 'View Case',
-      targetPage: 'case-overview',
-      targetCaseId: caseId,
-      unread: true,
+    if (!caseRow) return c.json({ error: 'Case not found' }, 404);
+    if (caseRow.creatorId !== user.id && caseRow.creatorHandle !== user.handle) {
+      return c.json({ error: 'Only the case creator can update invite settings' }, 403);
+    }
+
+    const updates: Partial<typeof schema.cases.$inferInsert> = {
+      updatedAt: new Date(),
+    };
+    if (body.rotateCode) {
+      updates.inviteCode = generateSecureInviteCode();
+      updates.inviteUsesCount = 0;
+    }
+    if (body.inviteExpiresAt !== undefined) {
+      updates.inviteExpiresAt = body.inviteExpiresAt ? new Date(body.inviteExpiresAt) : null;
+    }
+    if (body.inviteMaxUses !== undefined) {
+      updates.inviteMaxUses = body.inviteMaxUses;
+    }
+
+    const [updated] = await db
+      .update(schema.cases)
+      .set(updates)
+      .where(eq(schema.cases.id, caseId))
+      .returning();
+
+    return c.json({
+      ok: true,
+      settings: {
+        inviteCode: updated.inviteCode,
+        inviteExpiresAt: updated.inviteExpiresAt ? updated.inviteExpiresAt.toISOString() : null,
+        inviteMaxUses: updated.inviteMaxUses ?? null,
+        inviteUsesCount: updated.inviteUsesCount,
+      },
     });
   }
+);
 
-  return c.json({ invite }, 201);
-});
-
-casesRoutes.delete('/:id/invite/:inviteId', requireAuth, async (c) => {
-  const user = c.get('user')!;
-  const inviteId = c.req.param('inviteId');
-  const db = getDb();
-
-  await db
-    .delete(schema.caseInvites)
-    .where(and(eq(schema.caseInvites.id, inviteId), eq(schema.caseInvites.inviterId, user.id)));
-
-  return c.json({ ok: true });
-});
-
-casesRoutes.post('/join/:code', requireAuth, async (c) => {
+// Solver: Atomic row-locked redemption of shareable private invite code
+casesRoutes.post('/join/:code', inviteCodeLimiter, requireAuth, async (c) => {
   const user = c.get('user')!;
   const code = c.req.param('code').trim().toUpperCase();
   const db = getDb();
 
-  const [found] = await db
-    .select()
-    .from(schema.cases)
-    .where(eq(schema.cases.inviteCode, code))
-    .limit(1);
+  const result = await db.transaction(async (tx) => {
+    const [found] = await tx
+      .select()
+      .from(schema.cases)
+      .where(eq(schema.cases.inviteCode, code))
+      .for('update')
+      .limit(1);
 
-  if (!found) return c.json({ error: 'Invalid invite code' }, 404);
+    if (!found || found.visibility !== 'PRIVATE') {
+      return {
+        ok: false as const,
+        http: 404 as const,
+        status: 'INVALID',
+        error: 'Invalid or inactive invite code.',
+      };
+    }
 
-  await db
-    .insert(schema.caseInvites)
-    .values({
-      id: `inv_${nanoid(10)}`,
-      caseId: found.id,
-      inviterId: found.creatorId,
-      inviteeHandle: user.handle,
-      role: 'Solver',
-      status: 'ACCEPTED',
-    })
-    .onConflictDoNothing();
+    if (found.creatorId === user.id || found.creatorHandle === user.handle) {
+      return { ok: true as const, caseId: found.id, title: found.title, alreadyJoined: true };
+    }
 
-  return c.json({ caseId: found.id, title: found.title });
+    const normalizedEmail = user.email.trim().toLowerCase();
+    const [existing] = await tx
+      .select()
+      .from(schema.caseInvites)
+      .where(
+        and(
+          eq(schema.caseInvites.caseId, found.id),
+          or(
+            eq(schema.caseInvites.inviteeUserId, user.id),
+            eq(schema.caseInvites.inviteeHandle, user.handle),
+            sql`lower(${schema.caseInvites.inviteeEmail}) = ${normalizedEmail}`
+          )!
+        )
+      )
+      .limit(1);
+
+    if (existing?.status === 'ACCEPTED') {
+      return { ok: true as const, caseId: found.id, title: found.title, alreadyJoined: true };
+    }
+    if (existing?.status === 'REVOKED') {
+      return {
+        ok: false as const,
+        http: 403 as const,
+        status: 'REVOKED',
+        error: 'Your access to this private case was revoked by the creator.',
+      };
+    }
+    if (found.inviteExpiresAt && new Date(found.inviteExpiresAt).getTime() <= Date.now()) {
+      return {
+        ok: false as const,
+        http: 410 as const,
+        status: 'EXPIRED',
+        error: 'This invite link has expired.',
+      };
+    }
+    if (
+      found.inviteMaxUses !== null &&
+      found.inviteMaxUses !== undefined &&
+      found.inviteUsesCount >= found.inviteMaxUses
+    ) {
+      return {
+        ok: false as const,
+        http: 409 as const,
+        status: 'MAX_USES_REACHED',
+        error: 'This invite link has reached its maximum uses.',
+      };
+    }
+
+    const now = new Date();
+    if (existing) {
+      await tx
+        .update(schema.caseInvites)
+        .set({
+          inviteeUserId: user.id,
+          inviteeHandle: user.handle,
+          inviteeEmail: normalizedEmail,
+          status: 'ACCEPTED',
+          source: 'CODE',
+          respondedAt: now,
+        })
+        .where(eq(schema.caseInvites.id, existing.id));
+
+      await tx
+        .update(schema.notifications)
+        .set({ unread: false })
+        .where(
+          and(
+            eq(schema.notifications.inviteId, existing.id),
+            eq(schema.notifications.userId, user.id)
+          )
+        );
+    } else {
+      await tx.insert(schema.caseInvites).values({
+        id: `inv_${nanoid(10)}`,
+        caseId: found.id,
+        inviterId: found.creatorId,
+        inviteeUserId: user.id,
+        inviteeHandle: user.handle,
+        inviteeEmail: normalizedEmail,
+        role: 'Solver',
+        source: 'CODE',
+        status: 'ACCEPTED',
+        respondedAt: now,
+      });
+    }
+
+    await tx
+      .update(schema.cases)
+      .set({ inviteUsesCount: sql`${schema.cases.inviteUsesCount} + 1` })
+      .where(eq(schema.cases.id, found.id));
+
+    return { ok: true as const, caseId: found.id, title: found.title, alreadyJoined: false };
+  });
+
+  if (!result.ok) {
+    return c.json({ error: result.error, status: result.status }, result.http);
+  }
+  return c.json({
+    ok: true,
+    caseId: result.caseId,
+    title: result.title,
+    alreadyJoined: result.alreadyJoined,
+  });
 });

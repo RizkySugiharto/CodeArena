@@ -237,7 +237,11 @@ export function createApp() {
 
   app.onError((err, c) => {
     console.error('[CodeArena Error]', err);
-    const safeMsg = isProd ? 'Internal server error' : (err.message || 'Internal server error');
+    const rawMsg = err?.message || 'Internal server error';
+    const isSqlError = rawMsg.startsWith('Failed query:');
+    const safeMsg = isProd || isSqlError
+      ? 'A server database error occurred. Please try again shortly.'
+      : rawMsg;
     return c.json({ error: safeMsg }, 500);
   });
 

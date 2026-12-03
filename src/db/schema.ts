@@ -173,6 +173,9 @@ export const cases = pgTable(
     crimeScene: boolean('crime_scene').notNull().default(true),
     visibility: text('visibility').notNull().default('PUBLIC'), // PUBLIC | PRIVATE
     inviteCode: text('invite_code').notNull().unique(),
+    inviteExpiresAt: timestamp('invite_expires_at', { withTimezone: true }),
+    inviteMaxUses: integer('invite_max_uses'),
+    inviteUsesCount: integer('invite_uses_count').notNull().default(0),
     solversCount: integer('solvers_count').notNull().default(0),
     passRate: integer('pass_rate').notNull().default(100),
     starterCode: text('starter_code').notNull(),
@@ -238,12 +241,19 @@ export const caseInvites = pgTable(
       .notNull()
       .references(() => cases.id, { onDelete: 'cascade' }),
     inviterId: text('inviter_id').references(() => user.id, { onDelete: 'set null' }),
-    inviteeHandle: text('invitee_handle').notNull(),
+    inviteeUserId: text('invitee_user_id').references(() => user.id, { onDelete: 'cascade' }),
+    inviteeHandle: text('invitee_handle'),
+    inviteeEmail: text('invitee_email'),
     role: text('role').notNull().default('Solver'),
-    status: text('status').notNull().default('PENDING'), // PENDING | ACCEPTED | REVOKED
+    source: text('source').notNull().default('DIRECT'), // DIRECT | CODE
+    status: text('status').notNull().default('PENDING'), // PENDING | ACCEPTED | DECLINED | REVOKED
+    respondedAt: timestamp('responded_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [index('idx_case_invites_case').on(table.caseId)]
+  (table) => [
+    index('idx_case_invites_case').on(table.caseId),
+    index('idx_case_invites_invitee_user').on(table.inviteeUserId, table.status),
+  ]
 );
 
 export const submissions = pgTable(
@@ -471,6 +481,7 @@ export const notifications = pgTable(
     actionLabel: text('action_label').notNull().default('Accept'),
     targetPage: text('target_page').notNull().default('cases'),
     targetCaseId: text('target_case_id'),
+    inviteId: text('invite_id').references(() => caseInvites.id, { onDelete: 'set null' }),
     unread: boolean('unread').notNull().default(true),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },

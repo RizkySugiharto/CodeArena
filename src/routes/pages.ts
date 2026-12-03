@@ -6,6 +6,8 @@ import { formatRelativeTime, jsonWithEtag, parsePagination } from '../lib/http.j
 import {
   computeUserHeatmap,
   loadSessionBundle,
+  normalizeCasesTab,
+  queryCasesTabCounts,
   queryLeanCases,
   queryLeanLessons,
   queryUserCaseStatsSummary,
@@ -54,24 +56,28 @@ pagesRoutes.get('/landing', async (c) => {
   return c.json(payload);
 });
 
-// 2. Cases Catalog Page (initial 20 lean items + SQL filters)
+// 2. Cases Catalog Page (initial 20 lean items + SQL tab/language filters + tabCounts)
 pagesRoutes.get('/cases', async (c) => {
   const user = c.get('user');
   const { limit, offset } = parsePagination(c, 20, 100);
-  const [session, page] = await Promise.all([
+  const tab = normalizeCasesTab(c.req.query('tab'));
+  const [session, page, tabCounts] = await Promise.all([
     loadSessionBundle(user),
     queryLeanCases({
       user,
+      tab,
       limit,
       offset,
-      search: c.req.query('search'),
+      search: c.req.query('q') ?? c.req.query('search'),
       difficulty: c.req.query('difficulty'),
       status: c.req.query('status'),
+      language: c.req.query('language'),
       sort: c.req.query('sort'),
     }),
+    queryCasesTabCounts(user),
   ]);
 
-  const payload = { session, cases: page.items, ...page };
+  const payload = { session, cases: page.items, tab, tabCounts, ...page };
   if (!user) {
     return jsonWithEtag(c, payload, {
       cacheControl: 'public, max-age=30, stale-while-revalidate=60',
@@ -148,9 +154,14 @@ pagesRoutes.get('/studio', requireAuth, async (c) => {
     invites: inviteRows.map((inv) => ({
       id: inv.id,
       caseId: inv.caseId,
-      handle: inv.inviteeHandle,
+      userId: inv.inviteeUserId,
+      handle: inv.inviteeHandle || inv.inviteeEmail || '(pending email)',
+      email: inv.inviteeEmail,
+      source: inv.source,
       status: inv.status,
       role: inv.role,
+      respondedAt: inv.respondedAt ? inv.respondedAt.toISOString() : null,
+      createdAt: inv.createdAt.toISOString(),
     })),
   });
 });
