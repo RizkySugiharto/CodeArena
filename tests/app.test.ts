@@ -761,7 +761,7 @@ test('C++17 instrumenter, STL/pointer marshaling, trace builder & Lesson Player 
     };
   };
 
-  assert.equal(exp.MAX_CPP_TRACE_STEPS, 1000);
+  assert.equal(exp.MAX_CPP_TRACE_STEPS, 5000);
   assert.ok(!cppWorkerSrc.includes("'-fno-exceptions'"), 'clang -cc1 does not accept driver flag -fno-exceptions');
   assert.ok(!cppWorkerSrc.includes("'-fexceptions'"), 'wasm-clang sysroot is built without C++ exceptions');
   assert.ok(!cppWorkerSrc.includes('std::clock('), 'Generated C++ harness must not depend on WASI clock_time_get');
@@ -832,4 +832,36 @@ test('JS/TS and Python tracers capture function return values, top-level variabl
   assert.ok(workerSrc.includes('_collect_user_globals'), 'Python tracer must capture module-level user variables');
   assert.ok(workerSrc.includes('"setItems": set_items'), 'Python set snapshots must match visualizer.js setItems schema');
   assert.ok(workerSrc.includes('"items": items'), 'Python list/tuple snapshots must match visualizer.js items schema');
+});
+
+test('Centralized CODEARENA_TIMEOUTS, persistent JS/TS worker, two-phase watchdogs & 5,000-frame unlimited step buffer', () => {
+  const bridgeSrc = readFileSync(join(process.cwd(), 'public/api-bridge.js'), 'utf8');
+  const workerSrc = readFileSync(join(process.cwd(), 'public/worker.js'), 'utf8');
+  const cppWorkerSrc = readFileSync(join(process.cwd(), 'public/cpp-worker.js'), 'utf8');
+  const appSrc = readFileSync(join(process.cwd(), 'public/app.js'), 'utf8');
+
+  // 1. Centralized timeout budgets & persistent JS/TS worker
+  assert.ok(bridgeSrc.includes('const CODEARENA_TIMEOUTS = {'), 'Must define centralized CODEARENA_TIMEOUTS');
+  assert.ok(bridgeSrc.includes('javascript: { bootMs: 20000, execMs: 10000, testMultiplier: 2, testMinMs: 100 }'));
+  assert.ok(bridgeSrc.includes('typescript: { bootMs: 25000, execMs: 10000, testMultiplier: 2, testMinMs: 100 }'));
+  assert.ok(bridgeSrc.includes('python: { bootMs: 90000, execMs: 15000, testMultiplier: 5, testMinMs: 250 }'));
+  assert.ok(bridgeSrc.includes('cpp: { bootMs: 120000, execMs: 60000, testMultiplier: 3, testMinMs: 200 }'));
+  assert.ok(bridgeSrc.includes('studioValidateMs: 25000'));
+  assert.ok(bridgeSrc.includes('function getPersistentJsWorker()'), 'Must reuse persistent JS/TS worker');
+  assert.ok(bridgeSrc.includes('window.CodeArenaJsWarmup'), 'Must expose background JS/TS worker warmup');
+
+  // 2. Two-phase watchdog signaling (boot -> executing) in both workers
+  assert.ok(bridgeSrc.includes('function createTwoPhaseWatchdog('), 'Must implement two-phase watchdog timer');
+  assert.ok(bridgeSrc.includes("errorName: 'CompilerTimeoutError'"), 'Boot timeout must surface CompilerTimeoutError');
+  assert.ok(workerSrc.includes("phase: 'executing'"), 'worker.js must emit run-phase executing');
+  assert.ok(cppWorkerSrc.includes("phase: 'executing'"), 'cpp-worker.js must emit run-phase executing');
+
+  // 3. Unlimited execution steps + 5,000-frame head+tail ring buffer
+  assert.ok(workerSrc.includes('const MAX_TRACE_FRAMES = 5000;'));
+  assert.ok(workerSrc.includes('function createTraceBuffer('));
+  assert.ok(!workerSrc.includes('StepLimitError: Exceeded'), 'JS/TS worker must not hard-abort on step count');
+  assert.ok(!workerSrc.includes('step trace limit (possible infinite loop)'), 'Python worker must not hard-abort on step count');
+  assert.ok(cppWorkerSrc.includes('_ca_flush_tail_steps()'), 'C++ worker must flush head+tail ring buffer');
+  assert.ok(!cppWorkerSrc.includes('std::exit(0)'), 'C++ worker must not hard-abort on step count');
+  assert.ok(appSrc.includes('state.arenaTraceTruncated'), 'Arena UI must render truncation badge when >5,000 steps');
 });

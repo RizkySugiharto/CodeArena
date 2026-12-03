@@ -10,13 +10,14 @@
 //       * Live typed local variables (primitives, pointers, STL containers)
 //       * Return-expression capture & host-side performance.now() per-test timings
 //       * Real ListNode (next/prev) & TreeNode (left/right) heap + leak/cycle BFS
-//       * Hard MAX_STEPS = 1000 infinite-loop guard (zero-exception WASI-safe)
+//       * Unlimited execution steps (Phase-2 watchdog) + 5,000-frame head+tail ring buffer
 // ============================================================================
 
 const CLANG_BASE_URL = 'https://binji.github.io/wasm-clang/';
 const CLANG_SHARED_JS = `${CLANG_BASE_URL}shared.js`;
 const CLANG_CACHE_NAME = 'codearena-clang-v1';
-const MAX_CPP_TRACE_STEPS = 1000;
+const MAX_CPP_TRACE_FRAMES = 5000;
+const MAX_CPP_TRACE_STEPS = MAX_CPP_TRACE_FRAMES;
 
 const _nativeImportScripts =
   typeof self !== 'undefined' && typeof self.importScripts === 'function'
@@ -352,7 +353,11 @@ struct TreeNode;
 static bool _ca_trace_on = false;
 static bool _ca_track_alloc = false;
 static int _ca_step_count = 0;
-static const int _CA_MAX_STEPS = ${MAX_CPP_TRACE_STEPS};
+static const int _CA_HEAD_CAP = 2500;
+static const int _CA_TAIL_CAP = 2500;
+static std::vector<std::string> _ca_tail_ring;
+static int _ca_tail_cursor = 0;
+static int _ca_tail_count = 0;
 
 struct _CaFreedMeta {
   std::string kind;
@@ -415,6 +420,9 @@ static void _ca_reset_heap_tracking() {
   _ca_tree_order.clear();
   _ca_tree_map.clear();
   _ca_freed_list.clear();
+  _ca_tail_ring.clear();
+  _ca_tail_cursor = 0;
+  _ca_tail_count = 0;
 }
 
 static void _ca_free(ListNode* p) {
@@ -823,50 +831,67 @@ static int _ca_frame_seq = 0;
 
 static void _ca_emit_step(int line, const char* fnName, const std::string& varsJson) {
   if (!_ca_trace_on) return;
-  if (_ca_step_count >= _CA_MAX_STEPS) {
-    _ca_trace_on = false;
-    std::cout << "__CA_ERR__StepLimitError__Execution exceeded maximum " << _CA_MAX_STEPS << " steps (possible infinite loop)\\n" << std::flush;
-    std::exit(0);
-  }
   _ca_step_count++;
   if (!_ca_stack.empty()) {
     _ca_stack.back().line = line;
     _ca_stack.back().varsJson = varsJson;
   }
-  std::cout << "__CA_STEP__{\\"line\\":" << line << ",\\"fn\\":\\"" << fnName << "\\",\\"stack\\":[";
+  std::ostringstream _sb;
+  _sb << "__CA_STEP__{\\"line\\":" << line << ",\\"fn\\":\\"" << fnName << "\\",\\"stack\\":[";
   for (size_t i = 0; i < _ca_stack.size(); ++i) {
-    if (i) std::cout << ",";
+    if (i) _sb << ",";
     const auto& fr = _ca_stack[i];
-    std::cout << "{\\"id\\":" << fr.id << ",\\"fn\\":\\"" << fr.fn << "\\",\\"line\\":" << fr.line << ",\\"vars\\":" << fr.varsJson << "}";
+    _sb << "{\\"id\\":" << fr.id << ",\\"fn\\":\\"" << fr.fn << "\\",\\"line\\":" << fr.line << ",\\"vars\\":" << fr.varsJson << "}";
   }
-  std::cout << "],\\"heap\\":[";
+  _sb << "],\\"heap\\":[";
   int emitted = 0;
   for (ListNode* p : _ca_list_order) {
     if (emitted >= 40) break;
     uintptr_t a = reinterpret_cast<uintptr_t>(p);
     if (_ca_list_map.find(a) == _ca_list_map.end()) continue;
-    if (emitted++) std::cout << ",";
-    std::cout << "{\\"id\\":\\"" << _ca_hex(a) << "\\",\\"kind\\":\\"ListNode\\",\\"val\\":" << p->val
-              << ",\\"next\\":\\"" << (p->next ? _ca_hex(reinterpret_cast<uintptr_t>(p->next)) : "") << "\\""
-              << ",\\"prev\\":\\"" << (p->prev ? _ca_hex(reinterpret_cast<uintptr_t>(p->prev)) : "") << "\\"}";
+    if (emitted++) _sb << ",";
+    _sb << "{\\"id\\":\\"" << _ca_hex(a) << "\\",\\"kind\\":\\"ListNode\\",\\"val\\":" << p->val
+        << ",\\"next\\":\\"" << (p->next ? _ca_hex(reinterpret_cast<uintptr_t>(p->next)) : "") << "\\""
+        << ",\\"prev\\":\\"" << (p->prev ? _ca_hex(reinterpret_cast<uintptr_t>(p->prev)) : "") << "\\"}";
   }
   for (TreeNode* t : _ca_tree_order) {
     if (emitted >= 40) break;
     uintptr_t a = reinterpret_cast<uintptr_t>(t);
     if (_ca_tree_map.find(a) == _ca_tree_map.end()) continue;
-    if (emitted++) std::cout << ",";
-    std::cout << "{\\"id\\":\\"" << _ca_hex(a) << "\\",\\"kind\\":\\"TreeNode\\",\\"val\\":" << t->val
-              << ",\\"left\\":\\"" << (t->left ? _ca_hex(reinterpret_cast<uintptr_t>(t->left)) : "") << "\\""
-              << ",\\"right\\":\\"" << (t->right ? _ca_hex(reinterpret_cast<uintptr_t>(t->right)) : "") << "\\"}";
+    if (emitted++) _sb << ",";
+    _sb << "{\\"id\\":\\"" << _ca_hex(a) << "\\",\\"kind\\":\\"TreeNode\\",\\"val\\":" << t->val
+        << ",\\"left\\":\\"" << (t->left ? _ca_hex(reinterpret_cast<uintptr_t>(t->left)) : "") << "\\""
+        << ",\\"right\\":\\"" << (t->right ? _ca_hex(reinterpret_cast<uintptr_t>(t->right)) : "") << "\\"}";
   }
-  std::cout << "],\\"freed\\":[";
+  _sb << "],\\"freed\\":[";
   int fEmit = 0;
   for (const auto& fp : _ca_freed_list) {
     if (fEmit >= 16) break;
-    if (fEmit++) std::cout << ",";
-    std::cout << "{\\"id\\":\\"" << _ca_hex(fp.first) << "\\",\\"kind\\":\\"" << fp.second.kind << "\\",\\"val\\":" << fp.second.val << "}";
+    if (fEmit++) _sb << ",";
+    _sb << "{\\"id\\":\\"" << _ca_hex(fp.first) << "\\",\\"kind\\":\\"" << fp.second.kind << "\\",\\"val\\":" << fp.second.val << "}";
   }
-  std::cout << "]}\\n";
+  _sb << "]}\\n";
+
+  if (_ca_step_count <= _CA_HEAD_CAP) {
+    std::cout << _sb.str();
+  } else {
+    if (static_cast<int>(_ca_tail_ring.size()) < _CA_TAIL_CAP) {
+      _ca_tail_ring.resize(_CA_TAIL_CAP);
+    }
+    _ca_tail_ring[_ca_tail_cursor] = _sb.str();
+    _ca_tail_cursor = (_ca_tail_cursor + 1) % _CA_TAIL_CAP;
+    if (_ca_tail_count < _CA_TAIL_CAP) _ca_tail_count++;
+  }
+}
+
+static void _ca_flush_tail_steps() {
+  if (_ca_tail_count > 0) {
+    int start = (_ca_tail_count < _CA_TAIL_CAP) ? 0 : _ca_tail_cursor;
+    for (int i = 0; i < _ca_tail_count; ++i) {
+      std::cout << _ca_tail_ring[(start + i) % _CA_TAIL_CAP];
+    }
+  }
+  std::cout << "__CA_TOTAL_STEPS__" << _ca_step_count << "\\n" << std::flush;
 }
 
 struct _CaFrame {
@@ -1680,6 +1705,7 @@ function buildCppTraceSteps(rawOutput, primaryFnName) {
   const trace = [];
   const stdout = [];
   let runtimeError = null;
+  let reportedTotalSteps = 0;
   const runtimeShapes = {};
 
   let prevVarMap = new Map();
@@ -1711,6 +1737,12 @@ function buildCppTraceSteps(rawOutput, primaryFnName) {
     }
 
     if (l.startsWith('__CA_RET__')) {
+      continue;
+    }
+
+    if (l.startsWith('__CA_TOTAL_STEPS__')) {
+      const parsedTotal = Number(l.slice('__CA_TOTAL_STEPS__'.length));
+      if (Number.isFinite(parsedTotal) && parsedTotal > 0) reportedTotalSteps = parsedTotal;
       continue;
     }
 
@@ -2111,7 +2143,12 @@ function buildCppTraceSteps(rawOutput, primaryFnName) {
     });
   }
 
-  return { resultMap, trace, stdout, runtimeError, runtimeShapes };
+  for (let idxStep = 0; idxStep < trace.length; idxStep++) {
+    trace[idxStep].stepIndex = idxStep;
+  }
+  const totalStepsExecuted = Math.max(reportedTotalSteps, trace.length);
+  const traceTruncated = totalStepsExecuted > trace.length;
+  return { resultMap, trace, totalStepsExecuted, traceTruncated, stdout, runtimeError, runtimeShapes };
 }
 
 // ----------------------------------------------------------------------------
@@ -2271,6 +2308,7 @@ function buildUnifiedCppProgram(codeStr, sig, activeTests, traceInputSpec, mode)
           return `  {
     _ca_trace_on = false;
     _ca_track_alloc = false;
+    _ca_flush_tail_steps();
 ${argDecls.join('\n')}
     std::cout << "__CA_TSTART__${idx}\\n" << std::flush;
     ${isVoid ? `${callExpr}; std::string _res = "null";` : `auto _ret = ${callExpr}; std::string _res = _ca_json(_ret);`}
@@ -2313,6 +2351,7 @@ ${traceArgDecls.join('\n')}
 if (typeof self !== 'undefined') {
   self.__caCppTestExports = {
     CA_CPP_PRELUDE,
+    MAX_CPP_TRACE_FRAMES,
     MAX_CPP_TRACE_STEPS,
     parsePrimaryCppSignature,
     instrumentCppSource,
@@ -2387,12 +2426,16 @@ if (typeof self !== 'undefined') {
       const activeTests = caseObj && Array.isArray(caseObj.tests) ? caseObj.tests : [];
       const traceInputSpec = vizInput || (activeTests && activeTests[0]) || { args: [] };
 
+      // Phase 1: Ensure Clang + LLD + PCH toolchain is booted before starting Phase-2 execution timer
+      await ensureClangLoaded();
+      self.postMessage({ type: 'run-phase', runId, phase: 'executing' });
+
       const unifiedProg = buildUnifiedCppProgram(codeStr || '', sig, activeTests, traceInputSpec, mode);
       const tStart = performance.now();
       const output = await compileLinkRunCpp(unifiedProg);
       const totalElapsedMs = Math.round((performance.now() - tStart) * 100) / 100;
 
-      const { resultMap, trace, stdout, runtimeError, runtimeShapes } = buildCppTraceSteps(
+      const { resultMap, trace, totalStepsExecuted, traceTruncated, stdout, runtimeError, runtimeShapes } = buildCppTraceSteps(
         output,
         sig.name
       );
@@ -2402,7 +2445,8 @@ if (typeof self !== 'undefined') {
           ? activeTests.map((t, idx) => {
               const r = resultMap.get(idx);
               const elapsedMs = r ? Math.max(0.01, Math.round(r.elapsedMs * 100) / 100) : 0;
-              const limitMs = Number(t.timeLimitMs || 500);
+              const baseLimit = Number(t.timeLimitMs || 50);
+              const limitMs = Math.max(baseLimit * 3, 200);
               const tle = elapsedMs > limitMs;
               const actual = r ? r.actual : undefined;
               const passed =
@@ -2443,6 +2487,8 @@ if (typeof self !== 'undefined') {
         results,
         generatedTests: activeTests,
         trace,
+        totalStepsExecuted,
+        traceTruncated,
         stdout,
         elapsedMs: totalElapsedMs,
         runtimeError,

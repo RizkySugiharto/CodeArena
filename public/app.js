@@ -814,8 +814,12 @@
       arenaZoom: 100,
       arenaCompilerLabel: 'Acorn ES2022 AST',
       arenaCompilerError: null,
+      arenaTotalSteps: 0,
+      arenaTraceTruncated: false,
       lessonCompilerLabel: 'Acorn ES2022 AST',
       lessonCompilerError: null,
+      lessonTotalSteps: 0,
+      lessonTraceTruncated: false,
       lessonPlaying: false,
       lessonTimerId: null,
       lessonPlaybackSpeed: '1x',
@@ -5865,7 +5869,7 @@
                   ${visibleTests.map(t => {
                     const res = testResultsMap[t.id] || { passed: false, actualDisplay: 'Not executed', elapsedMs: 0.05, leaks: 1, error: true };
                     const testPassed = res.passed;
-                    const isTimeout = Boolean(res.timeLimitExceeded) || (!testPassed && res.elapsedMs > t.timeLimitMs);
+                    const isTimeout = Boolean(res.timeLimitExceeded);
                     const isVizTarget = state.vizSelectedTestId === t.id;
                     const isExpanded = !!state.expandedTestIds[t.id];
                     const inType = Array.isArray(t.paramTypes) && t.paramTypes.length > 0 ? t.paramTypes.join(', ') : inferDataTypeBadge(c, 'input', t.inputDisplay);
@@ -5945,7 +5949,7 @@
                             </div>
 
                             <div class="flex items-center justify-between pt-gutter-xs border-t border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
-                              <span>Time: ${res.elapsedMs.toFixed(2)}ms / ${t.timeLimitMs}ms</span>
+                              <span>Time: ${Number(res.elapsedMs || 0).toFixed(2)}ms / ${res.timeLimitMs || t.timeLimitMs}ms</span>
                               <span>${res.leaks === 0 ? '0 leaks' : `${res.leaks} leak`}</span>
                             </div>
                           </div>
@@ -6315,7 +6319,10 @@
                 <div class="h-full rounded-full bg-indigo-signal" style="width:${progressPct}%"></div>
                 ${leakMarkerPct >= 0 ? `<span class="absolute top-1/2 -translate-y-1/2 w-3 h-3 rounded-full bg-crimson-leak border border-light-on-primary dark:border-dark-on-primary" style="left:${leakMarkerPct}%" title="Leak detected at step ${leakStepIdx + 1}"></span>` : ''}
               </div>
-              <span data-design-text-token="mono-sm" class="font-mono text-mono-sm tabular-nums text-light-on-surface dark:text-dark-on-surface">Step ${stepIdx + 1} / ${totalSteps}</span>
+              <div class="flex items-center gap-2 shrink-0">
+                <span data-design-text-token="mono-sm" class="font-mono text-mono-sm tabular-nums text-light-on-surface dark:text-dark-on-surface">Step ${stepIdx + 1} / ${totalSteps}</span>
+                ${state.arenaTraceTruncated && state.arenaTotalSteps > totalSteps ? `<span title="Execution ran with unlimited steps; showing head + latest tail visual frames" class="hidden sm:inline-flex px-2 py-0.5 rounded-sm bg-amber-ai/15 border border-amber-ai/40 font-mono text-[10px] text-amber-ai tabular-nums">Executed ${state.arenaTotalSteps.toLocaleString()} steps · showing ${totalSteps.toLocaleString()} frames</span>` : ''}
+              </div>
             </div>
 
             <select aria-label="Playback speed" onchange="state.arenaPlaybackSpeed=this.value; if(state.arenaPlaying){ stopArenaPlayback(); toggleArenaPlayback(); }" class="rounded px-gutter-sm py-gutter-xs bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-mono-sm">
@@ -10190,6 +10197,7 @@
                           <div class="h-full rounded-full bg-indigo-signal" style="width:${lessonProgressPct}%"></div>
                         </div>
                         <span class="font-mono text-[11px] tabular-nums shrink-0">${stepIdx + 1}/${trace.length}</span>
+                        ${state.lessonTraceTruncated && state.lessonTotalSteps > trace.length ? `<span title="Execution ran with unlimited steps; showing head + latest tail visual frames" class="px-1.5 py-0.5 rounded-sm bg-amber-ai/15 border border-amber-ai/40 font-mono text-[10px] text-amber-ai tabular-nums shrink-0">${state.lessonTotalSteps.toLocaleString()} steps · ${trace.length.toLocaleString()} frames</span>` : ''}
                       </div>
 
                       <select aria-label="Lesson playback speed" onchange="state.lessonPlaybackSpeed=this.value; if(state.lessonPlaying){ stopLessonPlayback(); toggleLessonPlayback(${trace.length}); }" class="rounded px-2 py-0.5 bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-mono text-[11px]">

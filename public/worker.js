@@ -6,10 +6,61 @@
 //   - Python     : Lazy Pyodide (CPython WASM) + sys.settrace (with offline
 //                  real Python statement & object-graph interpreter fallback)
 //   - C++        : Real tokenizer + recursive-descent C++ pointer/heap engine
-// Enforces MAX_STEPS = 2000 and 3,000ms external kill-switch.
+// Supports unlimited execution steps (bounded by Phase-2 execution timer)
+// with a safe 5,000-frame head+tail visual trace buffer.
 // ============================================================================
 
-const MAX_STEPS = 2000;
+const MAX_STEPS = 2000; // legacy traversal safety cap for circular serialization
+const MAX_TRACE_FRAMES = 5000;
+
+function effectivePerTestLimitMs(baseLimitMs, lang) {
+  const base = typeof baseLimitMs === 'number' && Number.isFinite(baseLimitMs) && baseLimitMs > 0 ? baseLimitMs : 50;
+  if (lang === 'python') return Math.max(base * 5, 250);
+  if (lang === 'cpp') return Math.max(base * 3, 200);
+  return Math.max(base * 2, 100);
+}
+
+function createTraceBuffer(maxFrames = MAX_TRACE_FRAMES) {
+  const headCap = Math.floor(maxFrames / 2);
+  const tailCap = Math.max(1, maxFrames - headCap);
+  const head = [];
+  const tailRing = new Array(tailCap);
+  let tailCursor = 0;
+  let tailCount = 0;
+  let totalSteps = 0;
+  return {
+    push(step) {
+      totalSteps++;
+      if (head.length < headCap) {
+        head.push(step);
+      } else {
+        tailRing[tailCursor] = step;
+        tailCursor = (tailCursor + 1) % tailCap;
+        if (tailCount < tailCap) tailCount++;
+      }
+    },
+    finalize() {
+      const combined = head.slice();
+      if (tailCount > 0) {
+        const start = tailCount < tailCap ? 0 : tailCursor;
+        for (let i = 0; i < tailCount; i++) {
+          combined.push(tailRing[(start + i) % tailCap]);
+        }
+      }
+      for (let i = 0; i < combined.length; i++) {
+        combined[i].stepIndex = i;
+      }
+      return {
+        trace: combined,
+        totalStepsExecuted: totalSteps,
+        traceTruncated: totalSteps > combined.length,
+      };
+    },
+    get totalSteps() {
+      return totalSteps;
+    },
+  };
+}
 const ALLOWLISTED_VENDORS = new Set([
   '/vendor/acorn.js',
   '/vendor/typescript.js',
@@ -1196,7 +1247,7 @@ function executeAndTraceJsOrTs(codeStr, language, inputBuilderFn, postCheckFn) {
   const { instrumented, fnName } = instrumentJsWithAcorn(jsSource);
 
   const tracker = new HeapTracker();
-  const trace = [];
+  const traceBuf = createTraceBuffer(MAX_TRACE_FRAMES);
   const stdout = [];
   const callStack = [];
   let prevTopLocals = null;
@@ -1209,9 +1260,7 @@ function executeAndTraceJsOrTs(codeStr, language, inputBuilderFn, postCheckFn) {
   };
 
   const recordStep = (line, col, activeFn, localsObj, extraOpts = {}) => {
-    if (++stepCount > MAX_STEPS) {
-      throw new Error(`StepLimitError: Exceeded ${MAX_STEPS} execution steps (possible infinite loop or cycle).`);
-    }
+    stepCount++;
     const frames = callStack.map((f, idx) => {
       const merged = idx === 0 && localsObj ? { ...f.locals, ...localsObj } : f.locals;
       return { ...f, locals: merged };
@@ -1240,7 +1289,7 @@ function executeAndTraceJsOrTs(codeStr, language, inputBuilderFn, postCheckFn) {
     }
 
     const aiInsight = buildTraceInsight(
-      trace.length,
+      traceBuf.totalSteps,
       line,
       activeFn || (snap.callStack[0] && snap.callStack[0].fnName) || 'main',
       prevTopLocals,
@@ -1251,8 +1300,8 @@ function executeAndTraceJsOrTs(codeStr, language, inputBuilderFn, postCheckFn) {
 
     prevTopLocals = { ...curTop };
 
-    trace.push({
-      stepIndex: trace.length,
+    traceBuf.push({
+      stepIndex: traceBuf.totalSteps,
       line,
       column: col,
       callStack: snap.callStack,
@@ -1357,8 +1406,11 @@ function executeAndTraceJsOrTs(codeStr, language, inputBuilderFn, postCheckFn) {
     });
   }
 
+  const finalized = traceBuf.finalize();
   return {
-    trace,
+    trace: finalized.trace,
+    totalStepsExecuted: finalized.totalStepsExecuted,
+    traceTruncated: finalized.traceTruncated,
     returnVal,
     runtimeError,
     elapsedMs,
@@ -1380,6 +1432,7 @@ let pyodideInstance = null;
 
 const CA_PYODIDE_BOOTSTRAP = `
 import sys, io, json, time, traceback, types, inspect, builtins as _py_builtins
+from collections import deque
 
 _CA_BLOCKED_MODULES = {
     'js', 'pyodide', 'pyodide_js', 'micropip',
@@ -1751,7 +1804,7 @@ def _ca_build_py_var_snapshot(name, v, scope, prev_map):
 def _ca_strip_private_keys(var_snap):
     return {k: v for k, v in var_snap.items() if not k.startswith('_raw_')}
 
-def _ca_run_trace(code_str, args_json, is_linked_list=False, max_steps=1000):
+def _ca_run_trace(code_str, args_json, is_linked_list=False, max_frames=5000):
     raw_args = json.loads(args_json)
     stdout_buf = io.StringIO()
     old_stdout = sys.stdout
@@ -1801,7 +1854,11 @@ def _ca_run_trace(code_str, args_json, is_linked_list=False, max_steps=1000):
                     if getattr(cur, 'right', None) is not None:
                         q.append(cur.right)
 
-    trace_steps = []
+    head_cap = max(1, int(max_frames) // 2)
+    tail_cap = max(1, int(max_frames) - head_cap)
+    trace_head = []
+    trace_tail = deque(maxlen=tail_cap)
+    total_steps_executed = 0
     runtime_shapes = {}
     runtime_error = None
     ret_val = None
@@ -1818,12 +1875,11 @@ def _ca_run_trace(code_str, args_json, is_linked_list=False, max_steps=1000):
         return out
 
     def tracer(frame, event, arg):
-        nonlocal prev_var_map
+        nonlocal prev_var_map, total_steps_executed
         if frame.f_code.co_filename != '<solution.py>':
             return None
         if event in ('line', 'return', 'exception'):
-            if len(trace_steps) >= max_steps:
-                raise RuntimeError(f"Execution exceeded {max_steps}-step trace limit (possible infinite loop)")
+            total_steps_executed += 1
             frames = []
             variables = []
             next_var_map = {}
@@ -1900,8 +1956,8 @@ def _ca_run_trace(code_str, args_json, is_linked_list=False, max_steps=1000):
             if event == 'exception' and arg:
                 err_obj = {"name": arg[0].__name__, "message": str(arg[1])}
 
-            trace_steps.append({
-                "stepIndex": len(trace_steps),
+            step_obj = {
+                "stepIndex": total_steps_executed - 1,
                 "line": frame.f_lineno,
                 "column": 1,
                 "callStack": frames,
@@ -1914,7 +1970,11 @@ def _ca_run_trace(code_str, args_json, is_linked_list=False, max_steps=1000):
                 "cycleAddresses": cycle_addrs,
                 "error": err_obj,
                 "aiInsight": f"Line {frame.f_lineno} in {frame.f_code.co_name}()" + (f" -> return {_ca_fmt_val(arg)}" if event == 'return' else ""),
-            })
+            }
+            if len(trace_head) < head_cap:
+                trace_head.append(step_obj)
+            else:
+                trace_tail.append(step_obj)
         return tracer
 
     sys.stdout = stdout_buf
@@ -1928,11 +1988,16 @@ def _ca_run_trace(code_str, args_json, is_linked_list=False, max_steps=1000):
         sys.stdout = old_stdout
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
+    combined_trace = trace_head + list(trace_tail)
+    for idx_step, st_item in enumerate(combined_trace):
+        st_item["stepIndex"] = idx_step
     return json.dumps({
         "ok": True,
         "fnName": fn_name,
         "returnValue": _ca_to_jsonable(ret_val),
-        "trace": trace_steps,
+        "trace": combined_trace,
+        "totalStepsExecuted": total_steps_executed,
+        "traceTruncated": total_steps_executed > len(combined_trace),
         "stdout": stdout_buf.getvalue().splitlines(),
         "elapsedMs": elapsed_ms,
         "runtimeError": runtime_error,
@@ -1968,7 +2033,8 @@ def _ca_run_tests(code_str, tests_json, is_linked_list=False):
             iv = t.get("inputValues")
             raw_args = [iv] if iv is not None else []
         expected = t.get("expected")
-        limit_ms = float(t.get("timeLimitMs") or 500)
+        base_limit_ms = float(t.get("timeLimitMs") or 50)
+        limit_ms = max(base_limit_ms * 5.0, 250.0)
         call_args = _ca_prepare_args(raw_args, is_linked_list)
         t0 = time.perf_counter()
         err_msg = None
@@ -2079,7 +2145,7 @@ async function runPyodideTrace(codeStr, caseObj, traceInputSpec) {
     ? [traceInputSpec.inputValues]
     : [];
   const fn = py.globals.get('_ca_run_trace');
-  const jsonStr = fn(codeStr, JSON.stringify(rawArgs), isLinkedListCase(caseObj), 500);
+  const jsonStr = fn(codeStr, JSON.stringify(rawArgs), isLinkedListCase(caseObj), MAX_TRACE_FRAMES);
   const parsed = JSON.parse(jsonStr);
   if (!parsed.ok) {
     const err = new SyntaxError(parsed.error || 'Python compilation error');
@@ -2461,7 +2527,7 @@ function executeAndTraceLanguage(codeStr, language, inputBuilderFn, postCheckFn)
   const { instrumented, fnName } = instrumentJsWithAcorn(jsSource);
 
   const tracker = new HeapTracker();
-  const trace = [];
+  const traceBuf = createTraceBuffer(MAX_TRACE_FRAMES);
   const stdout = [];
   const callStack = [];
   let prevTopLocals = null;
@@ -2480,9 +2546,7 @@ function executeAndTraceLanguage(codeStr, language, inputBuilderFn, postCheckFn)
   };
 
   const recordStep = (line, col, activeFn, localsObj, extraOpts = {}) => {
-    if (++stepCount > MAX_STEPS) {
-      throw new Error(`StepLimitError: Exceeded ${MAX_STEPS} execution steps (possible infinite loop or cycle).`);
-    }
+    stepCount++;
     const frames = callStack.map((f, idx) => {
       const merged = idx === 0 && localsObj ? { ...f.locals, ...localsObj } : f.locals;
       return { ...f, locals: merged };
@@ -2510,7 +2574,7 @@ function executeAndTraceLanguage(codeStr, language, inputBuilderFn, postCheckFn)
     }
 
     const aiInsight = buildTraceInsight(
-      trace.length,
+      traceBuf.totalSteps,
       line,
       activeFn || (snap.callStack[0] && snap.callStack[0].fnName) || 'main',
       prevTopLocals,
@@ -2531,8 +2595,8 @@ function executeAndTraceLanguage(codeStr, language, inputBuilderFn, postCheckFn)
     );
     prevVarSnapshots = nextSnapshots;
 
-    trace.push({
-      stepIndex: trace.length,
+    traceBuf.push({
+      stepIndex: traceBuf.totalSteps,
       line,
       column: col,
       callStack: snap.callStack,
@@ -2622,36 +2686,48 @@ function executeAndTraceLanguage(codeStr, language, inputBuilderFn, postCheckFn)
   const elapsedMs = Math.max(0.02, +(performance.now() - t0).toFixed(2));
 
   const postInfo = postCheckFn ? postCheckFn(returnVal, inputPack, tracker, runtimeError) : {};
-  if (!runtimeError) {
-    if (trace.length === 0) {
-      callStack.length = 0;
-      callStack.push({
-        frameId: 'f_main_ret',
-        fnName: `${fnName}()`,
-        line: Math.max(1, codeStr.split('\n').length),
-        locals: { return: returnVal },
-      });
-      recordStep(Math.max(1, codeStr.split('\n').length), 1, fnName, { return: returnVal }, {
-        checkOrphans: false,
-        leakedAddrs: postInfo.leakedAddrs || null,
-      });
-    } else if (postInfo.leakedAddrs && postInfo.leakedAddrs.length > 0) {
-      const last = trace[trace.length - 1];
-      const leakSet = new Set(postInfo.leakedAddrs);
-      last.isLeaked = true;
-      last.leakedAddresses = Array.from(new Set([...(last.leakedAddresses || []), ...postInfo.leakedAddrs]));
-      if (Array.isArray(last.heap)) {
-        last.heap = last.heap.map((n) => (leakSet.has(n.id) ? { ...n, status: 'leaked', isLeaked: true } : n));
-      }
-      if (Array.isArray(last.edges)) {
-        last.edges = last.edges.map((e) =>
-          leakSet.has(e.fromId) || leakSet.has(e.toId) ? { ...e, kind: 'leaked' } : e
-        );
-      }
+  if (!runtimeError && traceBuf.totalSteps === 0) {
+    callStack.length = 0;
+    callStack.push({
+      frameId: 'f_main_ret',
+      fnName: `${fnName}()`,
+      line: Math.max(1, codeStr.split('\n').length),
+      locals: { return: returnVal },
+    });
+    recordStep(Math.max(1, codeStr.split('\n').length), 1, fnName, { return: returnVal }, {
+      checkOrphans: false,
+      leakedAddrs: postInfo.leakedAddrs || null,
+    });
+  }
+
+  const finalized = traceBuf.finalize();
+  if (!runtimeError && postInfo.leakedAddrs && postInfo.leakedAddrs.length > 0 && finalized.trace.length > 0) {
+    const last = finalized.trace[finalized.trace.length - 1];
+    const leakSet = new Set(postInfo.leakedAddrs);
+    last.isLeaked = true;
+    last.leakedAddresses = Array.from(new Set([...(last.leakedAddresses || []), ...postInfo.leakedAddrs]));
+    if (Array.isArray(last.heap)) {
+      last.heap = last.heap.map((n) => (leakSet.has(n.id) ? { ...n, status: 'leaked', isLeaked: true } : n));
+    }
+    if (Array.isArray(last.edges)) {
+      last.edges = last.edges.map((e) =>
+        leakSet.has(e.fromId) || leakSet.has(e.toId) ? { ...e, kind: 'leaked' } : e
+      );
     }
   }
 
-  return { trace, returnVal, runtimeError, elapsedMs, stdout, postInfo, fnName, runtimeShapes };
+  return {
+    trace: finalized.trace,
+    totalStepsExecuted: finalized.totalStepsExecuted,
+    traceTruncated: finalized.traceTruncated,
+    returnVal,
+    runtimeError,
+    elapsedMs,
+    stdout,
+    postInfo,
+    fnName,
+    runtimeShapes,
+  };
 }
 
 // ----------------------------------------------------------------------------
@@ -2788,10 +2864,10 @@ function compileUninstrumentedFn(codeStr, language) {
   return { fn, fnName };
 }
 
-function runSingleTest(caseObj, t, userFn) {
+function runSingleTest(caseObj, t, userFn, lang = 'javascript') {
   const t0 = performance.now();
   const id = caseObj.id || '';
-  const limitMs = typeof t.timeLimitMs === 'number' && Number.isFinite(t.timeLimitMs) ? t.timeLimitMs : 50;
+  const limitMs = effectivePerTestLimitMs(t.timeLimitMs, lang);
   try {
     // Generic algorithmic / Codewars-style test case: args[] + expected
     if (Array.isArray(t.args)) {
@@ -3014,6 +3090,28 @@ self.onmessage = async function (e) {
   const { runId, mode, caseObj, codeStr, language, vizInput, seed, testGeneratorCode, fnSignature, suiteTimeLimits, solutionCode } = e.data || {};
   const lang = language || 'javascript';
 
+  // Background JS/TS compiler warmup (loads Acorn, TestKit, and 9MB TypeScript once per session)
+  if (mode === 'js-warmup') {
+    try {
+      ensureTypeScriptLoaded();
+      self.postMessage({
+        runId,
+        ok: true,
+        jsReady: true,
+        tsReady: typeof self.ts !== 'undefined',
+      });
+    } catch (err) {
+      self.postMessage({
+        runId,
+        ok: false,
+        jsReady: true,
+        tsReady: false,
+        error: err && err.message ? err.message : String(err),
+      });
+    }
+    return;
+  }
+
   // Background Pyodide (CPython 3.12 WASM) warmup
   if (mode === 'pyodide-warmup') {
     try {
@@ -3149,19 +3247,30 @@ self.onmessage = async function (e) {
   }
 
   try {
-    // 1. Build test suite (dynamic Codewars-style generator if present, else static snapshot)
+    // Phase 1 (Boot/Prep): Load compilers/WASM & build dynamic tests BEFORE starting Phase-2 execution kill switch
     let activeTests = caseObj && Array.isArray(caseObj.tests) ? caseObj.tests : [];
+    if (mode !== 'trace' && caseObj && typeof caseObj.testGeneratorCode === 'string' && caseObj.testGeneratorCode.trim()) {
+      activeTests = buildDynamicTestsForCase(caseObj, lang, seed);
+    }
+    let compiledUserFn = null;
+    if (lang === 'python') {
+      await ensurePyodideLoaded();
+    } else if (mode !== 'trace') {
+      compiledUserFn = compileUninstrumentedFn(codeStr, lang).fn;
+    } else if (lang === 'typescript') {
+      ensureTypeScriptLoaded();
+    }
+
+    // Signal transition from Phase 1 (Compiler/Runtime Boot) -> Phase 2 (User Code Execution)
+    self.postMessage({ type: 'run-phase', runId, phase: 'executing' });
+
+    // 1. Run test suite
     let results = null;
     if (mode !== 'trace') {
-      if (caseObj && typeof caseObj.testGeneratorCode === 'string' && caseObj.testGeneratorCode.trim()) {
-        activeTests = buildDynamicTestsForCase(caseObj, lang, seed);
-      }
       if (lang === 'python') {
-        // Strict real CPython 3.12 WASM (Pyodide) test runner — no fallback
         results = await runPyodideTests(codeStr, caseObj, activeTests);
       } else {
-        const { fn: userFn } = compileUninstrumentedFn(codeStr, lang);
-        results = activeTests.map((t) => runSingleTest(caseObj, t, userFn));
+        results = activeTests.map((t) => runSingleTest(caseObj, t, compiledUserFn, lang));
       }
     }
 
@@ -3174,7 +3283,6 @@ self.onmessage = async function (e) {
 
     let traceRun;
     if (lang === 'python') {
-      // Strict real CPython 3.12 WASM (Pyodide) + sys.settrace stepper — no fallback
       traceRun = await runPyodideTrace(codeStr, caseObj, traceInputSpec);
     } else {
       traceRun = executeAndTraceLanguage(
@@ -3184,6 +3292,12 @@ self.onmessage = async function (e) {
         (ret, pack, tracker, err) => evaluatePostCheck(caseObj, ret, pack, tracker, err)
       );
     }
+
+    const totalStepsExecuted =
+      typeof traceRun.totalStepsExecuted === 'number'
+        ? traceRun.totalStepsExecuted
+        : (traceRun.trace ? traceRun.trace.length : 0);
+    const traceTruncated = Boolean(traceRun.traceTruncated);
 
     self.postMessage({
       runId,
@@ -3200,6 +3314,8 @@ self.onmessage = async function (e) {
       results,
       generatedTests: activeTests,
       trace: traceRun.trace,
+      totalStepsExecuted,
+      traceTruncated,
       stdout: traceRun.stdout,
       elapsedMs: traceRun.elapsedMs,
       runtimeError: traceRun.runtimeError,

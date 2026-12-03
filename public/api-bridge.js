@@ -47,9 +47,178 @@
     else document.documentElement.classList.add('dark');
   }
 
-  // Run untrusted user code strictly inside isolated Web Worker (Acorn / TypeScript / Python / C++)
-  // Enforces MAX_STEPS = 2000 and 3,000ms external kill switch.
-  window.runCodeInIsolatedWorker = function (caseObj, codeStr, timeoutMs = 3000, options = {}) {
+  // ==========================================================================
+  // Centralized Per-Language Compiler Boot, Execution & Per-Test Timeout Config
+  // ==========================================================================
+  const CODEARENA_TIMEOUTS = {
+    javascript: { bootMs: 20000, execMs: 10000, testMultiplier: 2, testMinMs: 100 },
+    typescript: { bootMs: 25000, execMs: 10000, testMultiplier: 2, testMinMs: 100 },
+    python: { bootMs: 90000, execMs: 15000, testMultiplier: 5, testMinMs: 250 },
+    cpp: { bootMs: 120000, execMs: 60000, testMultiplier: 3, testMinMs: 200 },
+    studioValidateMs: 25000,
+    maxTraceFrames: 5000,
+  };
+  window.CODEARENA_TIMEOUTS = CODEARENA_TIMEOUTS;
+
+  function getTimeoutCfg(lang) {
+    return CODEARENA_TIMEOUTS[lang] || CODEARENA_TIMEOUTS.javascript;
+  }
+
+  function getEffectiveTestLimitMs(baseLimitMs, lang) {
+    const cfg = getTimeoutCfg(lang);
+    const base = typeof baseLimitMs === 'number' && Number.isFinite(baseLimitMs) && baseLimitMs > 0 ? baseLimitMs : 50;
+    return Math.max(base * cfg.testMultiplier, cfg.testMinMs);
+  }
+  window.getEffectiveTestLimitMs = getEffectiveTestLimitMs;
+
+  // Phase listener registry keyed by runId so workers can transition Phase 1 (Boot) -> Phase 2 (Executing)
+  const runPhaseCallbacks = new Map();
+
+  function createTwoPhaseWatchdog({ lang, runId, execOverrideMs, onBootTimeout, onExecTimeout }) {
+    const cfg = getTimeoutCfg(lang);
+    const bootMs = cfg.bootMs;
+    const execMs = Math.max(cfg.execMs, Number(execOverrideMs) || 0);
+    let phase = 'boot';
+    let timer = null;
+    let settled = false;
+
+    const arm = (ms, handler) => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        runPhaseCallbacks.delete(runId);
+        handler(ms);
+      }, ms);
+    };
+
+    arm(bootMs, onBootTimeout);
+
+    runPhaseCallbacks.set(runId, (nextPhase) => {
+      if (settled || nextPhase !== 'executing' || phase === 'executing') return;
+      phase = 'executing';
+      arm(execMs, onExecTimeout);
+    });
+
+    return {
+      clear() {
+        settled = true;
+        if (timer) clearTimeout(timer);
+        timer = null;
+        runPhaseCallbacks.delete(runId);
+      },
+      getPhase() {
+        return phase;
+      },
+    };
+  }
+
+  function buildTimeoutPayload({ caseObj, errorName, message, fnName, compiler, isCompilerTimeout }) {
+    const errObj = { name: errorName, message };
+    return {
+      ok: false,
+      compiler,
+      compilerTimeout: Boolean(isCompilerTimeout),
+      executionTimeout: !isCompilerTimeout,
+      error: message,
+      results: (caseObj && Array.isArray(caseObj.tests) ? caseObj.tests : []).map((t) => ({
+        id: t.id,
+        suite: t.suite || 'Basic',
+        name: t.name || t.id,
+        passed: false,
+        actualDisplay: `${errorName}: ${message}`,
+        expectedDisplay: t.expectedDisplay || '',
+        elapsedMs: 0,
+        timeLimitMs: t.timeLimitMs,
+        timeLimitExceeded: false,
+        leaks: 0,
+        error: `${errorName}: ${message}`,
+      })),
+      trace: [
+        {
+          stepIndex: 0,
+          line: 1,
+          column: 1,
+          callStack: [{ frameId: 'f_timeout', fnName, line: 1, locals: { status: isCompilerTimeout ? 'BOOT_TIMEOUT' : 'TERMINATED' } }],
+          variables: [],
+          heap: [],
+          edges: [],
+          stdout: [],
+          isLeaked: false,
+          error: errObj,
+          aiInsight: message,
+        },
+      ],
+      totalStepsExecuted: 1,
+      traceTruncated: false,
+    };
+  }
+
+  // Persistent Reusable JS/TS Web Worker (loads Acorn, TestKit, and 9MB TypeScript ONCE per session)
+  let persistentJsWorker = null;
+  let jsWorkerWarmStatus = 'idle'; // 'idle' | 'loading' | 'ready' | 'error'
+  const jsPendingMap = new Map();
+
+  function resetPersistentJsWorker() {
+    if (persistentJsWorker) {
+      try { persistentJsWorker.terminate(); } catch {}
+      persistentJsWorker = null;
+    }
+    jsWorkerWarmStatus = 'idle';
+  }
+
+  function getPersistentJsWorker() {
+    if (persistentJsWorker) return persistentJsWorker;
+    persistentJsWorker = new Worker('/worker.js');
+    persistentJsWorker.onmessage = (e) => {
+      const data = e.data || {};
+      if (data.type === 'run-phase' && data.runId && runPhaseCallbacks.has(data.runId)) {
+        runPhaseCallbacks.get(data.runId)(data.phase);
+        return;
+      }
+      if (data.runId && jsPendingMap.has(data.runId)) {
+        const cb = jsPendingMap.get(data.runId);
+        jsPendingMap.delete(data.runId);
+        cb(data);
+      }
+    };
+    persistentJsWorker.onerror = (err) => {
+      const msg = (err && err.message) || 'JS/TS Worker crashed.';
+      jsWorkerWarmStatus = 'error';
+      for (const [id, cb] of jsPendingMap.entries()) {
+        jsPendingMap.delete(id);
+        cb({ ok: false, error: msg });
+      }
+      resetPersistentJsWorker();
+    };
+    return persistentJsWorker;
+  }
+
+  window.CodeArenaJsWarmup = function () {
+    if (typeof Worker === 'undefined') return Promise.resolve(false);
+    if (jsWorkerWarmStatus === 'ready') return Promise.resolve(true);
+    if (jsWorkerWarmStatus === 'loading') return Promise.resolve(false);
+    jsWorkerWarmStatus = 'loading';
+    return new Promise((resolve) => {
+      const w = getPersistentJsWorker();
+      const runId = 'jswarm_' + Date.now();
+      const timer = setTimeout(() => {
+        jsPendingMap.delete(runId);
+        if (jsWorkerWarmStatus === 'loading') jsWorkerWarmStatus = 'idle';
+        resolve(false);
+      }, CODEARENA_TIMEOUTS.typescript.bootMs);
+      jsPendingMap.set(runId, (data) => {
+        clearTimeout(timer);
+        jsWorkerWarmStatus = data && data.ok ? 'ready' : 'idle';
+        resolve(Boolean(data && data.ok));
+      });
+      w.postMessage({ runId, mode: 'js-warmup', language: 'typescript' });
+    });
+  };
+
+  // Run untrusted user code strictly inside persistent isolated Web Workers (Acorn / TypeScript / Python / C++)
+  // Uses two-phase watchdog timers (Phase 1: compiler/runtime boot, Phase 2: user code execution).
+  window.runCodeInIsolatedWorker = function (caseObj, codeStr, timeoutMs = 0, options = {}) {
     return new Promise((resolve) => {
       const lang = options.language || (caseObj ? getCaseActiveLanguage(caseObj) : 'javascript') || 'javascript';
       const mode = options.mode || 'run';
@@ -104,48 +273,46 @@
         return;
       }
 
-      // Reusable persistent Web Worker for C++ (LLVM Clang + LLD WASM)
+      // 1. Reusable persistent Web Worker for C++ (LLVM Clang + LLD WASM)
       if (lang === 'cpp') {
         const cppWorker = getPersistentCppWorker();
         const runId = 'cpprun_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
-        const effectiveTimeout = cppRuntimeStatus === 'ready' ? Math.max(timeoutMs, 35000) : 90000;
-        const timer = setTimeout(() => {
-          cppPendingMap.delete(runId);
-          resetPersistentCppWorker();
-          const timeoutErr = {
-            name: 'StepLimitError',
-            message: `C++ (Clang/LLD WASM) execution exceeded ${effectiveTimeout}ms kill switch`,
-          };
-          resolve({
-            ok: false,
-            error: timeoutErr.message,
-            results: (caseObj.tests || []).map((t) => ({
-              id: t.id,
-              passed: false,
-              actualDisplay: `${timeoutErr.name}: ${timeoutErr.message}`,
-              elapsedMs: effectiveTimeout,
-              leaks: 0,
-              error: true,
-            })),
-            trace: [
-              {
-                stepIndex: 0,
-                line: 1,
-                column: 1,
-                callStack: [{ frameId: 'f_timeout', fnName: 'clang()', line: 1, locals: { status: 'TERMINATED' } }],
-                heap: [],
-                edges: [],
-                stdout: [],
-                isLeaked: true,
-                error: timeoutErr,
-                aiInsight: timeoutErr.message,
-              },
-            ],
-          });
-        }, effectiveTimeout);
+        const watchdog = createTwoPhaseWatchdog({
+          lang: 'cpp',
+          runId,
+          execOverrideMs: timeoutMs,
+          onBootTimeout: (ms) => {
+            cppPendingMap.delete(runId);
+            resetPersistentCppWorker();
+            resolve(
+              buildTimeoutPayload({
+                caseObj,
+                errorName: 'CompilerTimeoutError',
+                message: `C++ Clang/LLD WASM toolchain initialization exceeded ${ms}ms. Check network/CDN and retry.`,
+                fnName: 'clang()',
+                compiler: 'LLVM Clang + LLD (C++17 WASM)',
+                isCompilerTimeout: true,
+              })
+            );
+          },
+          onExecTimeout: (ms) => {
+            cppPendingMap.delete(runId);
+            resetPersistentCppWorker();
+            resolve(
+              buildTimeoutPayload({
+                caseObj,
+                errorName: 'StepLimitError',
+                message: `C++ (Clang/LLD WASM) execution exceeded ${ms}ms kill switch (possible infinite loop).`,
+                fnName: 'clang()',
+                compiler: 'LLVM Clang + LLD (C++17 WASM)',
+                isCompilerTimeout: false,
+              })
+            );
+          },
+        });
 
         cppPendingMap.set(runId, (data) => {
-          clearTimeout(timer);
+          watchdog.clear();
           if (data.ok) {
             resolve(data);
           } else {
@@ -164,6 +331,7 @@
                 passed: false,
                 actualDisplay: `${errObj.name}: ${errObj.message}`,
                 elapsedMs: 0.01,
+                timeLimitExceeded: false,
                 leaks: 0,
                 error: true,
               })),
@@ -173,10 +341,11 @@
                   line: data.line || 1,
                   column: data.column || 1,
                   callStack: [{ frameId: 'f_err', fnName: 'clang++()', line: data.line || 1, locals: { error: errObj.message } }],
+                  variables: [],
                   heap: [],
                   edges: [],
                   stdout: [],
-                  isLeaked: true,
+                  isLeaked: false,
                   error: errObj,
                   aiInsight: errObj.message,
                 },
@@ -189,48 +358,46 @@
         return;
       }
 
-      // Reusable persistent Web Worker for Python (Pyodide CPython 3.12 WASM)
+      // 2. Reusable persistent Web Worker for Python (Pyodide CPython 3.12 WASM)
       if (lang === 'python') {
         const pyWorker = getPersistentPyodideWorker();
         const runId = 'pyrun_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
-        const effectiveTimeout = pyodideRuntimeStatus === 'ready' ? Math.max(timeoutMs, 5000) : 30000;
-        const timer = setTimeout(() => {
-          pyPendingMap.delete(runId);
-          resetPersistentPyodideWorker();
-          const timeoutErr = {
-            name: 'StepLimitError',
-            message: `Python (Pyodide) execution exceeded ${effectiveTimeout}ms kill switch (possible infinite loop or CDN timeout)`,
-          };
-          resolve({
-            ok: false,
-            error: timeoutErr.message,
-            results: (caseObj.tests || []).map((t) => ({
-              id: t.id,
-              passed: false,
-              actualDisplay: `${timeoutErr.name}: ${timeoutErr.message}`,
-              elapsedMs: effectiveTimeout,
-              leaks: 0,
-              error: true,
-            })),
-            trace: [
-              {
-                stepIndex: 0,
-                line: 1,
-                column: 1,
-                callStack: [{ frameId: 'f_timeout', fnName: 'pyodide()', line: 1, locals: { status: 'TERMINATED' } }],
-                heap: [],
-                edges: [],
-                stdout: [],
-                isLeaked: true,
-                error: timeoutErr,
-                aiInsight: timeoutErr.message,
-              },
-            ],
-          });
-        }, effectiveTimeout);
+        const watchdog = createTwoPhaseWatchdog({
+          lang: 'python',
+          runId,
+          execOverrideMs: timeoutMs,
+          onBootTimeout: (ms) => {
+            pyPendingMap.delete(runId);
+            resetPersistentPyodideWorker();
+            resolve(
+              buildTimeoutPayload({
+                caseObj,
+                errorName: 'CompilerTimeoutError',
+                message: `Python (Pyodide CPython 3.12 WASM) runtime initialization exceeded ${ms}ms. Check network/CDN and retry.`,
+                fnName: 'pyodide()',
+                compiler: 'CPython 3.12 (Pyodide WASM)',
+                isCompilerTimeout: true,
+              })
+            );
+          },
+          onExecTimeout: (ms) => {
+            pyPendingMap.delete(runId);
+            resetPersistentPyodideWorker();
+            resolve(
+              buildTimeoutPayload({
+                caseObj,
+                errorName: 'StepLimitError',
+                message: `Python (Pyodide) execution exceeded ${ms}ms kill switch (possible infinite loop).`,
+                fnName: 'pyodide()',
+                compiler: 'CPython 3.12 (Pyodide WASM)',
+                isCompilerTimeout: false,
+              })
+            );
+          },
+        });
 
         pyPendingMap.set(runId, (data) => {
-          clearTimeout(timer);
+          watchdog.clear();
           if (data.ok) {
             resolve(data);
           } else {
@@ -240,6 +407,7 @@
             };
             resolve({
               ok: false,
+              compiler: 'CPython 3.12 (Pyodide WASM)',
               error: errObj.message,
               line: data.line || 1,
               column: data.column || 1,
@@ -248,6 +416,7 @@
                 passed: false,
                 actualDisplay: `${errObj.name}: ${errObj.message}`,
                 elapsedMs: 0.01,
+                timeLimitExceeded: false,
                 leaks: 0,
                 error: true,
               })),
@@ -257,10 +426,11 @@
                   line: data.line || 1,
                   column: data.column || 1,
                   callStack: [{ frameId: 'f_err', fnName: 'cpython()', line: data.line || 1, locals: { error: errObj.message } }],
+                  variables: [],
                   heap: [],
                   edges: [],
                   stdout: [],
-                  isLeaked: true,
+                  isLeaked: false,
                   error: errObj,
                   aiInsight: errObj.message,
                 },
@@ -273,94 +443,89 @@
         return;
       }
 
-      const worker = new Worker('/worker.js');
+      // 3. Reusable persistent Web Worker for JavaScript & TypeScript (eliminates repeated 9MB TS cold-starts)
+      const jsWorker = getPersistentJsWorker();
       const runId = 'run_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
-      const timer = setTimeout(() => {
-        worker.terminate();
-        const timeoutErr = { name: 'StepLimitError', message: `Execution exceeded ${timeoutMs}ms kill switch (possible infinite loop)` };
-        resolve({
-          ok: false,
-          error: timeoutErr.message,
-          results: (caseObj.tests || []).map((t) => ({
-            id: t.id,
-            passed: false,
-            actualDisplay: `${timeoutErr.name}: ${timeoutErr.message}`,
-            elapsedMs: timeoutMs,
-            leaks: 0,
-            error: true,
-          })),
-          trace: [
-            {
-              stepIndex: 0,
-              line: 1,
-              column: 1,
-              callStack: [{ frameId: 'f_timeout', fnName: 'sandbox()', line: 1, locals: { status: 'TERMINATED' } }],
-              heap: [],
-              edges: [],
-              stdout: [],
-              isLeaked: true,
-              error: timeoutErr,
-              aiInsight: timeoutErr.message,
-            },
-          ],
-        });
-      }, timeoutMs);
+      const compilerLabel = lang === 'typescript' ? 'TypeScript 5.9 + Acorn AST' : 'Acorn ES2022 AST';
+      const watchdog = createTwoPhaseWatchdog({
+        lang,
+        runId,
+        execOverrideMs: timeoutMs,
+        onBootTimeout: (ms) => {
+          jsPendingMap.delete(runId);
+          resetPersistentJsWorker();
+          resolve(
+            buildTimeoutPayload({
+              caseObj,
+              errorName: 'CompilerTimeoutError',
+              message: `${compilerLabel} compiler initialization exceeded ${ms}ms. Please retry.`,
+              fnName: 'compiler()',
+              compiler: compilerLabel,
+              isCompilerTimeout: true,
+            })
+          );
+        },
+        onExecTimeout: (ms) => {
+          jsPendingMap.delete(runId);
+          resetPersistentJsWorker();
+          resolve(
+            buildTimeoutPayload({
+              caseObj,
+              errorName: 'StepLimitError',
+              message: `Execution exceeded ${ms}ms kill switch (possible infinite loop).`,
+              fnName: 'sandbox()',
+              compiler: compilerLabel,
+              isCompilerTimeout: false,
+            })
+          );
+        },
+      });
 
-      worker.onmessage = (e) => {
-        if (e.data && e.data.runId === runId) {
-          clearTimeout(timer);
-          worker.terminate();
-          if (e.data.ok) {
-            resolve(e.data);
-          } else {
-            const errObj = {
-              name: 'CompilerError',
-              message: e.data.error || 'Compilation failed',
-            };
-            resolve({
-              ok: false,
-              error: errObj.message,
-              line: e.data.line || 1,
-              column: e.data.column || 1,
-              results: (caseObj.tests || []).map((t) => ({
-                id: t.id,
-                passed: false,
-                actualDisplay: `${errObj.name}: ${errObj.message}`,
-                elapsedMs: 0.01,
-                leaks: 0,
-                error: true,
-              })),
-              trace: [
-                {
-                  stepIndex: 0,
-                  line: e.data.line || 1,
-                  column: e.data.column || 1,
-                  callStack: [{ frameId: 'f_err', fnName: 'compiler()', line: e.data.line || 1, locals: { error: errObj.message } }],
-                  heap: [],
-                  edges: [],
-                  stdout: [],
-                  isLeaked: true,
-                  error: errObj,
-                  aiInsight: errObj.message,
-                },
-              ],
-            });
-          }
+      jsPendingMap.set(runId, (data) => {
+        watchdog.clear();
+        if (data.ok) {
+          jsWorkerWarmStatus = 'ready';
+          resolve(data);
+        } else {
+          const errObj = {
+            name: 'CompilerError',
+            message: data.error || 'Compilation failed',
+          };
+          resolve({
+            ok: false,
+            compiler: compilerLabel,
+            error: errObj.message,
+            line: data.line || 1,
+            column: data.column || 1,
+            results: (caseObj.tests || []).map((t) => ({
+              id: t.id,
+              passed: false,
+              actualDisplay: `${errObj.name}: ${errObj.message}`,
+              elapsedMs: 0.01,
+              timeLimitExceeded: false,
+              leaks: 0,
+              error: true,
+            })),
+            trace: [
+              {
+                stepIndex: 0,
+                line: data.line || 1,
+                column: data.column || 1,
+                callStack: [{ frameId: 'f_err', fnName: 'compiler()', line: data.line || 1, locals: { error: errObj.message } }],
+                variables: [],
+                heap: [],
+                edges: [],
+                stdout: [],
+                isLeaked: false,
+                error: errObj,
+                aiInsight: errObj.message,
+              },
+            ],
+          });
         }
-      };
+      });
 
-      worker.onerror = (err) => {
-        clearTimeout(timer);
-        worker.terminate();
-        resolve({
-          ok: false,
-          error: (err && err.message) || 'Worker execution error',
-          results: mode === 'trace' ? null : runCaseTestSuite(caseObj, codeStr),
-          trace: generateExecutionTrace(caseObj, codeStr),
-        });
-      };
-
-      worker.postMessage({ runId, mode, caseObj, codeStr, language: lang, vizInput, seed: options.seed });
+      jsWorker.postMessage({ runId, mode, caseObj, codeStr, language: lang, vizInput, seed: options.seed });
     });
   };
 
@@ -403,6 +568,10 @@
         broadcastPyodideStatus(data.status, data.message);
         return;
       }
+      if (data.type === 'run-phase' && data.runId && runPhaseCallbacks.has(data.runId)) {
+        runPhaseCallbacks.get(data.runId)(data.phase);
+        return;
+      }
       if (data.runId && pyPendingMap.has(data.runId)) {
         const cb = pyPendingMap.get(data.runId);
         pyPendingMap.delete(data.runId);
@@ -443,7 +612,7 @@
       const timer = setTimeout(() => {
         pyPendingMap.delete(runId);
         resolve([]);
-      }, 1500);
+      }, 2500);
       pyPendingMap.set(runId, (data) => {
         clearTimeout(timer);
         resolve(Array.isArray(data?.diagnostics) ? data.diagnostics : []);
@@ -499,6 +668,10 @@
         broadcastCppStatus(data.status, data.message, data.progress);
         return;
       }
+      if (data.type === 'run-phase' && data.runId && runPhaseCallbacks.has(data.runId)) {
+        runPhaseCallbacks.get(data.runId)(data.phase);
+        return;
+      }
       if (data.runId && cppPendingMap.has(data.runId)) {
         const cb = cppPendingMap.get(data.runId);
         cppPendingMap.delete(data.runId);
@@ -539,7 +712,7 @@
       const timer = setTimeout(() => {
         cppPendingMap.delete(runId);
         resolve([]);
-      }, 4000);
+      }, 6000);
       cppPendingMap.set(runId, (data) => {
         clearTimeout(timer);
         resolve(Array.isArray(data?.diagnostics) ? data.diagnostics : []);
@@ -558,7 +731,7 @@
       const timer = setTimeout(() => {
         cppPendingMap.delete(runId);
         resolve([]);
-      }, 2500);
+      }, 4000);
       cppPendingMap.set(runId, (data) => {
         clearTimeout(timer);
         resolve(Array.isArray(data?.items) ? data.items : []);
@@ -567,31 +740,26 @@
     });
   };
 
-  window.validateTestSuiteInWorker = function (payload, timeoutMs = 6000) {
+  window.validateTestSuiteInWorker = function (payload, timeoutMs = CODEARENA_TIMEOUTS.studioValidateMs) {
     return new Promise((resolve) => {
       if (typeof Worker === 'undefined') {
         resolve({ ok: false, error: 'Web Worker unavailable in this environment.' });
         return;
       }
-      const worker = new Worker('/worker.js');
+      const effectiveMs = Math.max(CODEARENA_TIMEOUTS.studioValidateMs, Number(timeoutMs) || 0);
+      const worker = getPersistentJsWorker();
       const runId = 'val_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
       const timer = setTimeout(() => {
-        worker.terminate();
-        resolve({ ok: false, error: `Validation timed out after ${timeoutMs}ms (possible infinite loop in test generator or solution).` });
-      }, timeoutMs);
+        jsPendingMap.delete(runId);
+        resetPersistentJsWorker();
+        resolve({ ok: false, error: `Validation timed out after ${effectiveMs}ms (possible infinite loop in test generator or solution).` });
+      }, effectiveMs);
 
-      worker.onmessage = (e) => {
-        if (e.data && e.data.runId === runId) {
-          clearTimeout(timer);
-          worker.terminate();
-          resolve(e.data);
-        }
-      };
-      worker.onerror = (err) => {
+      jsPendingMap.set(runId, (data) => {
         clearTimeout(timer);
-        worker.terminate();
-        resolve({ ok: false, error: (err && err.message) || 'Worker validation error.' });
-      };
+        resolve(data);
+      });
+
       worker.postMessage({
         runId,
         mode: 'validateTestSuite',
@@ -643,7 +811,7 @@
             const refOut = await window.runCodeInIsolatedWorker(
               { ...c, tests: compiled, testGeneratorCode: '' },
               refJs,
-              3000,
+              CODEARENA_TIMEOUTS.typescript.execMs,
               { mode: 'run', language: c.solutionCodeByLang?.javascript ? 'javascript' : 'typescript', silent: true }
             );
             if (refOut && Array.isArray(refOut.results)) {
@@ -703,7 +871,7 @@
       }
     }
 
-    const workerOut = await window.runCodeInIsolatedWorker(evalCase, c.draftCode, 4000, {
+    const workerOut = await window.runCodeInIsolatedWorker(evalCase, c.draftCode, getTimeoutCfg(lang).execMs, {
       mode,
       language: lang,
       vizInput: vizCfg,
@@ -720,23 +888,31 @@
         ? workerOut.generatedTests
         : (evalCase.tests || []);
       const limitMap = new Map(activeTestList.map((t) => [t.id, t.timeLimitMs]));
+      const skipPerTestTle = Boolean(workerOut.compilerTimeout || workerOut.executionTimeout || !workerOut.ok);
       state.arenaTestResults = workerOut.results.map((r) => {
-        const limit = r.timeLimitMs || limitMap.get(r.id);
-        if (r.timeLimitExceeded || (limit && r.elapsedMs > limit)) {
+        const baseLimit = limitMap.get(r.id) || r.timeLimitMs || 50;
+        const effectiveLimit = getEffectiveTestLimitMs(baseLimit, lang);
+        if (!skipPerTestTle && (r.timeLimitExceeded || (r.elapsedMs > effectiveLimit))) {
           return {
             ...r,
             passed: false,
             timeLimitExceeded: true,
-            timeLimitMs: limit,
-            error: `TIME_LIMIT_EXCEEDED (${r.elapsedMs}ms > ${limit}ms)`,
+            timeLimitMs: effectiveLimit,
+            error: `TIME_LIMIT_EXCEEDED (${r.elapsedMs}ms > ${effectiveLimit}ms)`,
           };
         }
-        return r;
+        return {
+          ...r,
+          timeLimitMs: effectiveLimit,
+          timeLimitExceeded: skipPerTestTle ? false : Boolean(r.timeLimitExceeded),
+        };
       });
       state.arenaLastRunPassed = state.arenaTestResults.every((r) => r.passed);
     }
     if (Array.isArray(workerOut.trace) && workerOut.trace.length > 0) {
       state.arenaTrace = workerOut.trace;
+      state.arenaTotalSteps = Number(workerOut.totalStepsExecuted || workerOut.trace.length);
+      state.arenaTraceTruncated = Boolean(workerOut.traceTruncated);
       const errIdx = workerOut.trace.findIndex((s) => s.error || s.isLeaked);
       state.arenaStep = errIdx >= 0 ? errIdx : workerOut.trace.length - 1;
     }
@@ -1602,7 +1778,7 @@
           state.activeTraceId = t.id;
           state.traceStep = t.step || 0;
           const baseCase = res.linkedCase || { id: t.caseId, tests: [] };
-          const wTrace = await window.runCodeInIsolatedWorker(baseCase, t.code, 3000, {
+          const wTrace = await window.runCodeInIsolatedWorker(baseCase, t.code, 0, {
             mode: 'trace',
             language: (function(raw){ const s = String(raw || 'javascript').trim().toLowerCase(); if (s === 'c++' || s === 'cpp' || s === 'cc') return 'cpp'; if (s === 'ts' || s === 'typescript') return 'typescript'; if (s === 'py' || s === 'python') return 'python'; return 'javascript'; })(t.language),
           });
@@ -2202,7 +2378,7 @@
             crimeScene: false,
             tests: [{ id: 'lt1', args: [mod.inputNodes || [1, 2, 3]], paramNames: ['input'] }],
           };
-      const workerOut = await window.runCodeInIsolatedWorker(pseudoCase, mod.code, 3000, {
+      const workerOut = await window.runCodeInIsolatedWorker(pseudoCase, mod.code, getTimeoutCfg(lang).execMs, {
         mode: 'trace',
         language: lang,
         vizInput: isPointerLesson ? { values: mod.inputNodes || [10, 20, 30] } : { args: [mod.inputNodes || [1, 2, 3]] },
@@ -2214,6 +2390,8 @@
         state.lessonTrace = isPointerLesson
           ? workerOut.trace
           : workerOut.trace.map((s) => ({ ...s, isLeaked: false }));
+        state.lessonTotalSteps = Number(workerOut.totalStepsExecuted || workerOut.trace.length);
+        state.lessonTraceTruncated = Boolean(workerOut.traceTruncated);
         if (startAtFirstStep) {
           state.lessonStep = 0;
         } else {
@@ -2354,7 +2532,7 @@
         state.activeTraceId = t.id;
         state.traceStep = t.step || 0;
         const baseCase = res.linkedCase || db.cases.find((c) => c.id === t.caseId) || { id: t.caseId, tests: [] };
-        const wTrace = await window.runCodeInIsolatedWorker(baseCase, t.code, 3000, {
+        const wTrace = await window.runCodeInIsolatedWorker(baseCase, t.code, 0, {
           mode: 'trace',
           language: (function(raw){ const s = String(raw || 'javascript').trim().toLowerCase(); if (s === 'c++' || s === 'cpp' || s === 'cc') return 'cpp'; if (s === 'ts' || s === 'typescript') return 'typescript'; if (s === 'py' || s === 'python') return 'python'; return 'javascript'; })(t.language),
         });
@@ -3202,6 +3380,9 @@
 
   // Boot the current HTML page directly from Hono + Supabase APIs
   window.onload = function () {
+    if (['arena', 'lesson-display', 'studio', 'studio-case-editor', 'shared-trace'].includes(CURRENT_PAGE)) {
+      window.CodeArenaJsWarmup().catch(() => {});
+    }
     loadPageDataDirectly();
   };
 })();
