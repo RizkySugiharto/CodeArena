@@ -55,6 +55,7 @@
     typescript: { bootMs: 25000, execMs: 10000, testMultiplier: 2, testMinMs: 100 },
     python: { bootMs: 90000, execMs: 15000, testMultiplier: 5, testMinMs: 250 },
     cpp: { bootMs: 120000, execMs: 60000, testMultiplier: 3, testMinMs: 200 },
+    lua: { bootMs: 20000, execMs: 15000, testMultiplier: 3, testMinMs: 150 },
     studioValidateMs: 25000,
     maxTraceFrames: 5000,
   };
@@ -227,6 +228,8 @@
       const execLabel =
         lang === 'cpp'
           ? 'Compiling & running C++ (Clang/LLD WASM)...'
+          : lang === 'lua'
+          ? 'Compiling & running Lua 5.4 (wasmoon WASM)...'
           : lang === 'python'
           ? 'Running Python (CPython 3.12 WASM)...'
           : lang === 'typescript'
@@ -245,8 +248,13 @@
       };
 
       if (typeof Worker === 'undefined') {
-        if (lang === 'python' || lang === 'cpp') {
-          const label = lang === 'python' ? 'Pyodide (CPython 3.12 WASM)' : 'Clang/LLD (C++17 WASM)';
+        if (lang === 'python' || lang === 'cpp' || lang === 'lua') {
+          const label =
+            lang === 'python'
+              ? 'Pyodide (CPython 3.12 WASM)'
+              : lang === 'lua'
+              ? 'Lua 5.4 (wasmoon WASM)'
+              : 'Clang/LLD (C++17 WASM)';
           resolve({
             ok: false,
             error: `${label} requires Web Workers, which are unavailable in this environment.`,
@@ -355,6 +363,93 @@
         });
 
         cppWorker.postMessage({ runId, mode, caseObj, codeStr, language: 'cpp', vizInput, seed: options.seed });
+        return;
+      }
+
+
+      // 1b. Reusable persistent Web Worker for Lua 5.4 (wasmoon WASM — strict local /vendor/)
+      if (lang === 'lua') {
+        const luaWorker = getPersistentLuaWorker();
+        const runId = 'luarun_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+        const watchdog = createTwoPhaseWatchdog({
+          lang: 'lua',
+          runId,
+          execOverrideMs: timeoutMs,
+          onBootTimeout: (ms) => {
+            luaPendingMap.delete(runId);
+            resetPersistentLuaWorker();
+            resolve(
+              buildTimeoutPayload({
+                caseObj,
+                errorName: 'CompilerTimeoutError',
+                message: `Lua 5.4 WASM runtime boot exceeded ${ms}ms. Verify /vendor/wasmoon.js and /vendor/wasmoon.wasm are available.`,
+                elapsedMs: ms,
+                fnName: 'lua54()',
+                compiler: 'Lua 5.4 (wasmoon WASM)',
+              })
+            );
+          },
+          onExecTimeout: (ms) => {
+            luaPendingMap.delete(runId);
+            resetPersistentLuaWorker();
+            resolve(
+              buildTimeoutPayload({
+                caseObj,
+                errorName: 'StepLimitError',
+                message: `Lua 5.4 execution exceeded ${ms}ms kill switch (possible infinite loop).`,
+                elapsedMs: ms,
+                fnName: 'lua54()',
+                compiler: 'Lua 5.4 (wasmoon WASM)',
+              })
+            );
+          },
+        });
+
+        luaPendingMap.set(runId, (data) => {
+          watchdog.clear();
+          if (data && data.ok === false && (!data.trace || data.trace.length === 0)) {
+            const errObj = {
+              name: data.errorName || 'CompilerError',
+              message: data.error || 'Lua 5.4 compilation failed',
+            };
+            resolve({
+              ok: false,
+              error: errObj.message,
+              compiler: data.compiler || 'Lua 5.4 (wasmoon WASM)',
+              results:
+                data.results ||
+                (mode === 'trace'
+                  ? null
+                  : (caseObj.tests || []).map((t) => ({
+                      id: t.id,
+                      passed: false,
+                      actualDisplay: `${errObj.name}: ${errObj.message}`,
+                      elapsedMs: 0,
+                      leaks: 0,
+                      error: true,
+                    }))),
+              trace: [
+                {
+                  stepIndex: 0,
+                  line: data.line || 1,
+                  column: 1,
+                  callStack: [{ frameId: 'f_lua_err', fnName: 'lua54()', line: data.line || 1, locals: { error: errObj.message } }],
+                  variables: [],
+                  heap: [],
+                  edges: [],
+                  stdout: data.stdout || [],
+                  isLeaked: false,
+                  leakedAddresses: [],
+                  error: errObj,
+                },
+              ],
+            });
+            return;
+          }
+          resolve(data);
+        });
+
+        luaWorker.postMessage({ runId, mode, caseObj, codeStr, language: 'lua', vizInput, seed: options.seed });
         return;
       }
 
@@ -740,6 +835,107 @@
     });
   };
 
+
+  // Persistent Lua 5.4 (wasmoon WASM) Worker Manager (shared across all pages, strict local /vendor/)
+  let persistentLuaWorker = null;
+  let luaRuntimeStatus = 'idle';
+  const luaPendingMap = new Map();
+
+  function broadcastLuaStatus(status, message, progress) {
+    luaRuntimeStatus = status;
+    window.__caLuaStatus = status;
+    document.querySelectorAll('.ca-ide-lang-badge').forEach((badge) => {
+      if (badge.textContent && badge.textContent.startsWith('Lua')) {
+        if (status === 'loading') {
+          badge.textContent = typeof progress === 'number' ? `Lua · Loading WASM ${progress}%` : 'Lua · Loading WASM...';
+        } else if (status === 'ready') {
+          badge.textContent = 'Lua 5.4 · WASM';
+        } else if (status === 'error') {
+          badge.textContent = 'Lua · WASM Error';
+        } else {
+          badge.textContent = 'Lua';
+        }
+      }
+    });
+    if (status === 'loading' && window.CodeArenaIDE && typeof window.CodeArenaIDE.updateExecutionLabel === 'function') {
+      window.CodeArenaIDE.updateExecutionLabel(message || 'Loading Lua 5.4 WASM (/vendor/wasmoon)...');
+    }
+    if (status === 'error' && typeof window.showToast === 'function') {
+      window.showToast(message || 'Lua 5.4 WASM failed to load from /vendor/wasmoon.');
+    }
+  }
+
+  function resetPersistentLuaWorker() {
+    if (persistentLuaWorker) {
+      try { persistentLuaWorker.terminate(); } catch {}
+      persistentLuaWorker = null;
+    }
+    luaRuntimeStatus = 'idle';
+    window.__caLuaStatus = 'idle';
+  }
+
+  function getPersistentLuaWorker() {
+    if (persistentLuaWorker) return persistentLuaWorker;
+    persistentLuaWorker = new Worker('/lua-worker.js');
+    persistentLuaWorker.onmessage = (e) => {
+      const data = e.data || {};
+      if (data.type === 'lua-status') {
+        broadcastLuaStatus(data.status, data.message, data.progress);
+        return;
+      }
+      if (data.type === 'run-phase' && data.runId && runPhaseCallbacks.has(data.runId)) {
+        runPhaseCallbacks.get(data.runId)(data.phase);
+        return;
+      }
+      if (data.runId && luaPendingMap.has(data.runId)) {
+        const cb = luaPendingMap.get(data.runId);
+        luaPendingMap.delete(data.runId);
+        cb(data);
+      }
+    };
+    persistentLuaWorker.onerror = (err) => {
+      const msg = (err && err.message) || 'Lua 5.4 WASM Worker crashed.';
+      broadcastLuaStatus('error', msg);
+      for (const [id, cb] of luaPendingMap.entries()) {
+        luaPendingMap.delete(id);
+        cb({ ok: false, errorName: 'CompilerError', error: msg });
+      }
+      resetPersistentLuaWorker();
+    };
+    return persistentLuaWorker;
+  }
+
+  window.CodeArenaLuaWarmup = function () {
+    if (typeof Worker === 'undefined') return Promise.resolve(false);
+    if (luaRuntimeStatus === 'ready') return Promise.resolve(true);
+    if (luaRuntimeStatus === 'loading') return Promise.resolve(false);
+    return new Promise((resolve) => {
+      const w = getPersistentLuaWorker();
+      const runId = 'luawarm_' + Date.now();
+      luaPendingMap.set(runId, (data) => resolve(Boolean(data && data.ok)));
+      w.postMessage({ runId, mode: 'lua-warmup', language: 'lua' });
+    });
+  };
+
+  window.CodeArenaLuaLint = function (codeStr) {
+    if (typeof Worker === 'undefined' || luaRuntimeStatus !== 'ready') {
+      return Promise.resolve([]);
+    }
+    return new Promise((resolve) => {
+      const w = getPersistentLuaWorker();
+      const runId = 'lualint_' + Date.now() + '_' + Math.random().toString(36).slice(2, 5);
+      const timer = setTimeout(() => {
+        luaPendingMap.delete(runId);
+        resolve([]);
+      }, 4000);
+      luaPendingMap.set(runId, (data) => {
+        clearTimeout(timer);
+        resolve(Array.isArray(data?.diagnostics) ? data.diagnostics : []);
+      });
+      w.postMessage({ runId, mode: 'lua-lint', language: 'lua', codeStr: String(codeStr || '') });
+    });
+  };
+
   window.validateTestSuiteInWorker = function (payload, timeoutMs = CODEARENA_TIMEOUTS.studioValidateMs) {
     return new Promise((resolve) => {
       if (typeof Worker === 'undefined') {
@@ -755,8 +951,39 @@
         resolve({ ok: false, error: `Validation timed out after ${effectiveMs}ms (possible infinite loop in test generator or solution).` });
       }, effectiveMs);
 
-      jsPendingMap.set(runId, (data) => {
+      jsPendingMap.set(runId, async (data) => {
         clearTimeout(timer);
+        if (payload && payload.language === 'lua' && data && data.ok && Array.isArray(data.tests) && payload.luaSolutionCode) {
+          try {
+            const luaEval = await window.runCodeInIsolatedWorker(
+              {
+                id: 'studio_lua_validate',
+                fnSignature: payload.luaFnSignature || payload.fnSignature || '',
+                fnSignatureByLang: { lua: payload.luaFnSignature || payload.fnSignature || '' },
+                tests: data.tests,
+              },
+              payload.luaSolutionCode,
+              CODEARENA_TIMEOUTS.lua.execMs,
+              { mode: 'run', language: 'lua', silent: true }
+            );
+            const luaResults = Array.isArray(luaEval?.results) ? luaEval.results : [];
+            const luaFailed = luaResults.find((r) => !r.passed);
+            if (!luaEval || luaEval.ok === false || luaFailed) {
+              resolve({
+                ...data,
+                ok: false,
+                error: luaEval?.error || (luaFailed ? `Lua reference solution failed on "${luaFailed.name}": got ${luaFailed.actualDisplay}, expected ${luaFailed.expectedDisplay}` : 'Lua reference solution validation failed.'),
+                luaResults,
+              });
+              return;
+            }
+            resolve({ ...data, luaResults });
+            return;
+          } catch (err) {
+            resolve({ ...data, ok: false, error: (err && err.message) || 'Lua validation error.' });
+            return;
+          }
+        }
         resolve(data);
       });
 
@@ -767,7 +994,7 @@
         fnSignature: payload.fnSignature || '',
         suiteTimeLimits: payload.suiteTimeLimits || { basic: 50, complex: 150, random: 100 },
         solutionCode: payload.solutionCode || '',
-        language: payload.language || 'javascript',
+        language: payload.language === 'lua' ? 'javascript' : (payload.language || 'javascript'),
         seed: payload.seed || 'codearena-studio-seed',
       });
     });
@@ -790,7 +1017,7 @@
 
     // For C++ (Clang/LLD WASM), pre-compile dynamic testGeneratorCode using CodeArenaTestKit
     // so C++ executes the exact same Basic / Complex / Random test suite as JS/TS/Python.
-    if (lang === 'cpp' && hasGeneratorCode && mode === 'run' && window.CodeArenaTestKit) {
+    if ((lang === 'cpp' || lang === 'lua') && hasGeneratorCode && mode === 'run' && window.CodeArenaTestKit) {
       try {
         const refSig =
           (c.fnSignatureByLang && (c.fnSignatureByLang.typescript || c.fnSignatureByLang.javascript)) ||
@@ -1584,7 +1811,7 @@
         state.casesTabKey = activeTabKey;
         state.casesTab = validTabs[activeTabKey];
         const urlLang = (URL_PARAMS.get('language') || '').toLowerCase();
-        if (['javascript', 'typescript', 'python', 'cpp'].includes(urlLang)) {
+        if (['javascript', 'typescript', 'python', 'cpp', 'lua'].includes(urlLang)) {
           state.casesLanguage = urlLang;
         }
         const urlQ = URL_PARAMS.get('q') || '';
@@ -1780,7 +2007,7 @@
           const baseCase = res.linkedCase || { id: t.caseId, tests: [] };
           const wTrace = await window.runCodeInIsolatedWorker(baseCase, t.code, 0, {
             mode: 'trace',
-            language: (function(raw){ const s = String(raw || 'javascript').trim().toLowerCase(); if (s === 'c++' || s === 'cpp' || s === 'cc') return 'cpp'; if (s === 'ts' || s === 'typescript') return 'typescript'; if (s === 'py' || s === 'python') return 'python'; return 'javascript'; })(t.language),
+            language: (function(raw){ const s = String(raw || 'javascript').trim().toLowerCase(); if (s === 'c++' || s === 'cpp' || s === 'cc') return 'cpp'; if (s === 'ts' || s === 'typescript') return 'typescript'; if (s === 'py' || s === 'python') return 'python'; if (s === 'lua' || s === 'lua5.4' || s === 'lua 5.4') return 'lua'; return 'javascript'; })(t.language),
           });
           if (wTrace && Array.isArray(wTrace.trace) && wTrace.trace.length > 0) {
             state.sharedTraceSteps = wTrace.trace;
@@ -2534,7 +2761,7 @@
         const baseCase = res.linkedCase || db.cases.find((c) => c.id === t.caseId) || { id: t.caseId, tests: [] };
         const wTrace = await window.runCodeInIsolatedWorker(baseCase, t.code, 0, {
           mode: 'trace',
-          language: (function(raw){ const s = String(raw || 'javascript').trim().toLowerCase(); if (s === 'c++' || s === 'cpp' || s === 'cc') return 'cpp'; if (s === 'ts' || s === 'typescript') return 'typescript'; if (s === 'py' || s === 'python') return 'python'; return 'javascript'; })(t.language),
+          language: (function(raw){ const s = String(raw || 'javascript').trim().toLowerCase(); if (s === 'c++' || s === 'cpp' || s === 'cc') return 'cpp'; if (s === 'ts' || s === 'typescript') return 'typescript'; if (s === 'py' || s === 'python') return 'python'; if (s === 'lua' || s === 'lua5.4' || s === 'lua 5.4') return 'lua'; return 'javascript'; })(t.language),
         });
         if (wTrace && Array.isArray(wTrace.trace) && wTrace.trace.length > 0) {
           state.sharedTraceSteps = wTrace.trace;

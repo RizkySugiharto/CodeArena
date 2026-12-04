@@ -11,7 +11,7 @@ import {
   index,
 } from 'drizzle-orm/pg-core';
 
-export type SupportedLanguage = 'javascript' | 'python' | 'typescript' | 'cpp';
+export type SupportedLanguage = 'javascript' | 'python' | 'typescript' | 'cpp' | 'lua';
 
 // ============================================================================
 // 1. Better Auth Core Tables (PostgreSQL + Drizzle Adapter)

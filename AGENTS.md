@@ -18,6 +18,7 @@ This document is the authoritative operating manual for AI coding agents and eng
   * **TypeScript:** TypeScript 5.9 `transpileModule` + Acorn AST (`public/worker.js`)
   * **Python:** CPython 3.12 WASM (Pyodide) + `sys.settrace` (`public/worker.js`)
   * **C++17:** Real LLVM Clang (`-cc1`) + LLD (`wasm-ld`) WASM + precompiled `prelude.pch` + token/scope-aware source instrumenter (`public/cpp-worker.js`)
+  * **Lua 5.4:** Real C Lua 5.4 WebAssembly (`wasmoon` served strictly from local `/vendor/wasmoon.js` + `/vendor/wasmoon.wasm` with `application/wasm` MIME and zero CDN fallback) + native `debug.sethook("cl")` + line-preserving `return`/tail-call instrumenter + 1-based sequence/matrix visualizer & BFS leak / DFS cycle detection (`public/lua-worker.js`)
 
 ---
 

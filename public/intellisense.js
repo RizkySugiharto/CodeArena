@@ -111,6 +111,13 @@
     Set: ['count()', 'find()', 'insert()', 'erase()', 'size()', 'empty()', 'clear()'],
   };
 
+  const LUA_TYPE_MEMBERS = {
+    Array: ['insert()', 'remove()', 'sort()', 'concat()', 'move()', 'pack()', 'unpack()'],
+    String: ['sub()', 'find()', 'gmatch()', 'gsub()', 'lower()', 'upper()', 'len()', 'rep()', 'reverse()', 'byte()', 'char()', 'format()', 'match()'],
+    Math: ['abs()', 'floor()', 'ceil()', 'max()', 'min()', 'sqrt()', 'huge', 'pi', 'fmod()', 'log()', 'exp()', 'sin()', 'cos()', 'type()'],
+    Utf8: ['char()', 'codes()', 'codepoint()', 'len()', 'offset()'],
+  };
+
   function toLangContainerMembers(typeName, lang) {
     if (lang === 'python') {
       const list = PYTHON_TYPE_MEMBERS[typeName] || [];
@@ -127,6 +134,15 @@
         label: m.replace(/\(\)$/, ''),
         kind: 'method',
         detail: `(std::${typeName.toLowerCase()}) .${m}`,
+        insert: m,
+      }));
+    }
+    if (lang === 'lua') {
+      const list = LUA_TYPE_MEMBERS[typeName] || [];
+      return list.map((m) => ({
+        label: m.replace(/\(\)$/, ''),
+        kind: 'method',
+        detail: `(lua ${typeName.toLowerCase()}) .${m}`,
         insert: m,
       }));
     }
@@ -264,6 +280,24 @@
         const inferred = inferTypeFromInit(m[2]);
         registerSymbol(m[1], 'variable', inferred.type, `(local) ${m[1]}: ${inferred.type}`, inferred.ownKeys);
         const aliasM = m[2].trim().match(/^([A-Za-z_][A-Za-z0-9_]*)$/);
+        if (aliasM) aliasMap.set(m[1], aliasM[1]);
+      }
+    } else if (language === 'lua') {
+      const luaFnRe = /\b(?:local\s+)?function\s+([A-Za-z_][A-Za-z0-9_.:]*)\s*\(([^)]*)\)/g;
+      let m;
+      while ((m = luaFnRe.exec(src)) !== null) {
+        const params = m[2].split(',').map((p) => p.trim()).filter(Boolean);
+        registerSymbol(m[1], 'function', 'Function', `(lua function) ${m[1]}(${params.join(', ')})`);
+        params.forEach((p) => {
+          if (p !== '...') registerSymbol(p, 'variable', 'any', `(param) ${p}`);
+        });
+      }
+      const luaLocalRe = /\blocal\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([^\n]+)/g;
+      while ((m = luaLocalRe.exec(src)) !== null) {
+        const rhs = m[2].trim();
+        const inferred = inferTypeFromInit(rhs);
+        registerSymbol(m[1], 'variable', inferred.type, `(local) ${m[1]}: ${inferred.type}`, inferred.ownKeys);
+        const aliasM = rhs.match(/^([A-Za-z_][A-Za-z0-9_]*)$/);
         if (aliasM) aliasMap.set(m[1], aliasM[1]);
       }
     } else if (language === 'cpp') {
@@ -622,6 +656,8 @@
     const langGlobals =
       language === 'python'
         ? ['len', 'range', 'enumerate', 'min', 'max', 'sum', 'sorted', 'print', 'None', 'True', 'False', 'def', 'return', 'while', 'for', 'if', 'elif', 'else', 'in', 'not', 'and', 'or']
+        : language === 'lua'
+        ? ['local', 'function', 'end', 'return', 'if', 'then', 'elseif', 'else', 'for', 'in', 'do', 'while', 'repeat', 'until', 'break', 'and', 'or', 'not', 'nil', 'true', 'false', 'pairs', 'ipairs', 'next', 'print', 'tonumber', 'tostring', 'type', 'select', 'pcall', 'table', 'string', 'math', 'utf8']
         : language === 'cpp'
         ? ['nullptr', 'delete', 'new', 'std::vector', 'std::unordered_map', 'std::string', 'std::cout', 'auto', 'int', 'bool', 'return', 'while', 'for', 'if', 'else', 'break', 'continue']
         : ['Array', 'Map', 'Set', 'Object', 'Math', 'JSON', 'Number', 'String', 'Boolean', 'RegExp', 'Date', 'Promise', 'console', 'Infinity', 'null', 'undefined', 'true', 'false', 'function', 'const', 'let', 'return', 'while', 'for', 'if', 'else', 'new', 'typeof', 'break', 'continue'];

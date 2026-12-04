@@ -37,7 +37,7 @@ export function generateSecureInviteCode(): string {
   return `CA-${randomBytes(4).toString('hex').toUpperCase()}`;
 }
 
-const languageEnum = z.enum(['javascript', 'python', 'typescript', 'cpp']);
+const languageEnum = z.enum(['javascript', 'python', 'typescript', 'cpp', 'lua']);
 
 function formatRelativeTime(d: Date | string | null | undefined): string | undefined {
   if (!d) return undefined;

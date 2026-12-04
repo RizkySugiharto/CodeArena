@@ -1,7 +1,7 @@
 // ============================================================================
 // CodeArena Crime Scene Debugger — Interactive Pointer Patcher Engine
 // Translates visual SVG drag-to-unlink (NULL) and drag-to-rewire (Node -> Node)
-// actions into surgical, undoable JS / TypeScript / Python / C++ code patches.
+// actions into surgical, undoable JS / TypeScript / Python / C++ / Lua code patches.
 // ============================================================================
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
@@ -19,11 +19,12 @@
     const lang = String(language || 'javascript').toLowerCase();
     const isPy = lang === 'python';
     const isCpp = lang === 'cpp';
-    const nullLiteral = isPy ? 'None' : isCpp ? 'nullptr' : 'null';
+    const isLua = lang === 'lua';
+    const nullLiteral = isPy ? 'None' : isCpp ? 'nullptr' : isLua ? 'nil' : 'null';
     const arrow = isCpp ? '->' : '.';
-    const semi = isPy ? '' : ';';
+    const semi = isPy || isLua ? '' : ';';
     const usesSharedPtrReset = isCpp && /\.reset\(\)|std::make_shared/.test(String(codeStr || ''));
-    return { lang, isPy, isCpp, nullLiteral, arrow, semi, usesSharedPtrReset };
+    return { lang, isPy, isCpp, isLua, nullLiteral, arrow, semi, usesSharedPtrReset };
   }
 
   function collectStackPointers(snapshot) {
@@ -152,7 +153,7 @@
     }
 
     const syn = getLangSyntax(language, src);
-    const isUnlink = toNodeId === 'NULL' || toNodeId === 'null' || toNodeId === 'None' || toNodeId === 'nullptr';
+    const isUnlink = toNodeId === 'NULL' || toNodeId === 'null' || toNodeId === 'None' || toNodeId === 'nullptr' || toNodeId === 'nil';
 
     // Build LHS expression
     let lhsExpr = '';

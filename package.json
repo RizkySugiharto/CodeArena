@@ -29,7 +29,8 @@
     "postgres": "^3.4.7",
     "zod": "^4.6.7",
     "acorn": "^8.15.0",
-    "typescript": "^5.9.3"
+    "typescript": "^5.9.3",
+    "wasmoon": "^1.16.0"
   },
   "devDependencies": {
     "@types/node": "^24.10.0",

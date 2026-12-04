@@ -11,7 +11,7 @@ import { queryLeanLessons } from '../lib/queries.js';
 
 export const lessonsRoutes = new Hono<{ Variables: AppVariables }>();
 
-const languageEnum = z.enum(['javascript', 'python', 'typescript', 'cpp']);
+const languageEnum = z.enum(['javascript', 'python', 'typescript', 'cpp', 'lua']);
 
 const moduleInputSchema = z.object({
   id: z.string().optional(),
@@ -328,7 +328,7 @@ lessonsRoutes.post('/:lessonId/modules/:moduleId/complete', requireAuth, async (
   let language: SupportedLanguage = 'javascript';
   try {
     const body = await c.req.json();
-    if (body?.language && ['javascript', 'python', 'typescript', 'cpp'].includes(body.language)) {
+    if (body?.language && ['javascript', 'python', 'typescript', 'cpp', 'lua'].includes(body.language)) {
       language = body.language;
     }
   } catch {}

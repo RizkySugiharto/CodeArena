@@ -25,7 +25,7 @@
     `https://unpkg.com/monaco-editor@${MONACO_VERSION}/min/vs`,
   ];
   const LINT_OWNER = 'codearena-lint';
-  const SUPPORTED_LANGS = ['javascript', 'typescript', 'python', 'cpp'];
+  const SUPPORTED_LANGS = ['javascript', 'typescript', 'python', 'cpp', 'lua'];
   const PREFS_KEY = 'ca_vscode_prefs_v1';
 
   const DEFAULT_PREFS = {
@@ -70,6 +70,7 @@
     if (raw === 'ts' || raw === 'typescript') return 'typescript';
     if (raw === 'py' || raw === 'python') return 'python';
     if (raw === 'c++' || raw === 'cpp' || raw === 'cc' || raw === 'cxx') return 'cpp';
+    if (raw === 'lua' || raw === 'lua5.4' || raw === 'lua 5.4') return 'lua';
     if (raw === 'md' || raw === 'markdown') return 'markdown';
     if (raw === 'json') return 'json';
     return 'javascript';
@@ -80,6 +81,7 @@
       case 'typescript': return 'TypeScript';
       case 'python': return 'Python';
       case 'cpp': return 'C++';
+      case 'lua': return 'Lua';
       case 'markdown': return 'Markdown';
       case 'json': return 'JSON';
       default: return 'JavaScript';
@@ -91,6 +93,7 @@
       case 'typescript': return 'ts';
       case 'python': return 'py';
       case 'cpp': return 'cpp';
+      case 'lua': return 'lua';
       case 'markdown': return 'md';
       case 'json': return 'json';
       default: return 'js';
@@ -515,9 +518,9 @@
   function registerCompletionProviders(monaco) {
     // A. Python & C++: Full expression-type, stdlib, STL, import, and scope completions
     //    For C++, also enriches with real LLVM Clang `-code-completion-at` when Clang WASM is warm!
-    for (const lang of ['python', 'cpp']) {
+    for (const lang of ['python', 'cpp', 'lua']) {
       monaco.languages.registerCompletionItemProvider(lang, {
-        triggerCharacters: lang === 'cpp' ? ['.', '>', ':', '<'] : ['.', '('],
+        triggerCharacters: lang === 'cpp' ? ['.', '>', ':', '<'] : lang === 'lua' ? ['.', ':', '('] : ['.', '('],
         provideCompletionItems: async (model, position, context, token) => {
           if (token?.isCancellationRequested) return { suggestions: [] };
           const E = global.CodeArenaLangEngines;
@@ -657,7 +660,7 @@
   function registerHoverProviders(monaco) {
     // Python & C++ full hover docs; JS/TS already gets full hover from TS Compiler Worker
     // (we only add CodeArena trace/doc hints on JS/TS if needed)
-    for (const lang of ['python', 'cpp']) {
+    for (const lang of ['python', 'cpp', 'lua']) {
       monaco.languages.registerHoverProvider(lang, {
         provideHover: (model, position) => {
           const E = global.CodeArenaLangEngines;
@@ -676,7 +679,7 @@
   }
 
   function registerSignatureHelpProviders(monaco) {
-    for (const lang of ['python', 'cpp']) {
+    for (const lang of ['python', 'cpp', 'lua']) {
       monaco.languages.registerSignatureHelpProvider(lang, {
         signatureHelpTriggerCharacters: ['(', ','],
         signatureHelpRetriggerCharacters: [','],
@@ -728,7 +731,7 @@
   }
 
   function registerReferenceAndHighlightProviders(monaco) {
-    for (const lang of ['python', 'cpp']) {
+    for (const lang of ['python', 'cpp', 'lua']) {
       monaco.languages.registerReferenceProvider(lang, {
         provideReferences: (model, position) => {
           const E = global.CodeArenaLangEngines;
@@ -769,7 +772,7 @@
       children: (sym.children || []).map(convertSym),
     });
 
-    for (const lang of ['python', 'cpp']) {
+    for (const lang of ['python', 'cpp', 'lua']) {
       monaco.languages.registerDocumentSymbolProvider(lang, {
         provideDocumentSymbols: (model) => {
           const E = global.CodeArenaLangEngines;
@@ -782,7 +785,7 @@
   }
 
   function registerRenameProviders(monaco) {
-    for (const lang of ['python', 'cpp']) {
+    for (const lang of ['python', 'cpp', 'lua']) {
       monaco.languages.registerRenameProvider(lang, {
         resolveRenameLocation: (model, position) => {
           const word = model.getWordAtPosition(position);
@@ -815,7 +818,7 @@
 
   function registerInlayHintsProviders(monaco) {
     if (typeof monaco.languages.registerInlayHintsProvider !== 'function') return;
-    for (const lang of ['python', 'cpp']) {
+    for (const lang of ['python', 'cpp', 'lua']) {
       monaco.languages.registerInlayHintsProvider(lang, {
         provideInlayHints: (model) => {
           if (!state.prefs.inlayHints) return { hints: [], dispose: () => {} };
@@ -838,7 +841,7 @@
   }
 
   function registerFormattingProviders(monaco) {
-    for (const lang of ['python', 'cpp']) {
+    for (const lang of ['python', 'cpp', 'lua']) {
       monaco.languages.registerDocumentFormattingEditProvider(lang, {
         provideDocumentFormattingEdits: (model, options) => {
           const E = global.CodeArenaLangEngines;
@@ -856,7 +859,7 @@
   }
 
   function registerFoldingProviders(monaco) {
-    for (const lang of ['python', 'cpp']) {
+    for (const lang of ['python', 'cpp', 'lua']) {
       monaco.languages.registerFoldingRangeProvider(lang, {
         provideFoldingRanges: (model) => {
           const E = global.CodeArenaLangEngines;
@@ -2069,6 +2072,24 @@
                 updateProblemsUI(monaco, entry);
               }).catch(() => {});
             }
+            // Live Lua 5.4 compiler load() syntax diagnostics via local wasmoon WASM once warm
+            if (entry.lang === 'lua' && typeof global.CodeArenaLuaLint === 'function') {
+              global.CodeArenaLuaLint(model.getValue()).then((luaDiags) => {
+                if (!model || model.isDisposed()) return;
+                const luaMarkers = (luaDiags || []).map((d) => ({
+                  severity: d.severity === 'warning' ? monaco.MarkerSeverity.Warning : monaco.MarkerSeverity.Error,
+                  code: d.code || 'lua-syntax',
+                  source: 'Lua 5.4 (wasmoon WASM)',
+                  message: d.message,
+                  startLineNumber: d.line || 1,
+                  startColumn: d.column || 1,
+                  endLineNumber: d.endLine || d.line || 1,
+                  endColumn: d.endColumn || (d.column || 1) + 2,
+                }));
+                monaco.editor.setModelMarkers(model, 'lua-wasmoon', luaMarkers);
+                updateProblemsUI(monaco, entry);
+              }).catch(() => {});
+            }
             // Live Clang -fsyntax-only C++17 diagnostics via Clang/LLD WASM once warm
             if (entry.lang === 'cpp' && typeof global.CodeArenaCppLint === 'function') {
               global.CodeArenaCppLint(model.getValue()).then((cppDiags) => {
@@ -2100,6 +2121,9 @@
     }
     if (!readOnly && lang === 'cpp' && typeof global.CodeArenaCppWarmup === 'function') {
       global.CodeArenaCppWarmup();
+    }
+    if (!readOnly && lang === 'lua' && typeof global.CodeArenaLuaWarmup === 'function') {
+      global.CodeArenaLuaWarmup();
     }
 
     // Cursor position -> Status bar + external cursor label + Breadcrumbs

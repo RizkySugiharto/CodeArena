@@ -87,8 +87,9 @@
       python: { id: 'python', label: 'Python', short: 'PY', ext: 'py', color: 'text-sky-trace border-sky-trace/50 bg-sky-trace/10' },
       typescript: { id: 'typescript', label: 'TypeScript', short: 'TS', ext: 'ts', color: 'text-cyan-stack border-cyan-stack/50 bg-cyan-stack/10' },
       cpp: { id: 'cpp', label: 'C++', short: 'C++', ext: 'cpp', color: 'text-purple-boss border-purple-boss/50 bg-purple-boss/10' },
+      lua: { id: 'lua', label: 'Lua', short: 'LUA', ext: 'lua', color: 'text-indigo-signal border-indigo-signal/50 bg-indigo-signal/10' },
     };
-    const ALL_SUPPORTED_LANGUAGES = ['javascript', 'python', 'typescript', 'cpp'];
+    const ALL_SUPPORTED_LANGUAGES = ['javascript', 'python', 'typescript', 'cpp', 'lua'];
     const CHAT_QUICK_EMOJIS = ['🔥', '🚀', '🐛', '⚡', '👍', '🎯', '🧠', '🎉'];
 
     function getLangMeta(lang) {
@@ -5323,6 +5324,7 @@
                     <option value="typescript" ${state.casesLanguage==='typescript'?'selected':''}>TypeScript</option>
                     <option value="python" ${state.casesLanguage==='python'?'selected':''}>Python</option>
                     <option value="cpp" ${state.casesLanguage==='cpp'?'selected':''}>C++</option>
+                      <option value="lua" ${state.casesLanguage==='lua'?'selected':''}>Lua</option>
                   </select>
                   <select aria-label="Status" onchange="state.casesStatusFilter=this.value; state.casesStatus=this.value==='Solved'?'SOLVED':this.value==='Draft Saved'?'DRAFT':this.value==='Unsolved'?'UNSOLVED':'All'; if(window.caLazy){ window.caLazy.fetchPage('cases', { reset: true }); } else { renderApp(); }" class="rounded px-gutter-md py-gutter-sm bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline text-body-sm">
                     <option value="All" ${state.casesStatusFilter==='All'?'selected':''}>Status: All</option>
@@ -9491,7 +9493,7 @@
                 const previewLang = firstMod.activeLanguage || getLessonAvailableLanguages(firstMod)[0] || 'javascript';
                 const previewCode = (firstMod.starterCodeByLang && firstMod.starterCodeByLang[previewLang]) || firstMod.starterCode || '';
                 if (!previewCode) return '';
-                const ext = previewLang === 'typescript' ? 'ts' : previewLang === 'python' ? 'py' : previewLang === 'cpp' ? 'cpp' : 'js';
+                const ext = previewLang === 'typescript' ? 'ts' : previewLang === 'python' ? 'py' : previewLang === 'cpp' ? 'cpp' : previewLang === 'lua' ? 'lua' : 'js';
                 return `
                   <section class="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-lg flex flex-col gap-gutter-sm">
                     <div class="flex items-center justify-between font-mono text-[11px]">
@@ -9730,7 +9732,7 @@
                   const previewLang = getCaseActiveLanguage(c);
                   const previewCode = (c.starterCodeByLang && c.starterCodeByLang[previewLang]) || c.starterCode || '';
                   if (!previewCode) return '';
-                  const ext = previewLang === 'typescript' ? 'ts' : previewLang === 'python' ? 'py' : previewLang === 'cpp' ? 'cpp' : 'js';
+                  const ext = previewLang === 'typescript' ? 'ts' : previewLang === 'python' ? 'py' : previewLang === 'cpp' ? 'cpp' : previewLang === 'lua' ? 'lua' : 'js';
                   return `
                     <div class="pt-gutter-md border-t border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2">
                       <div class="flex items-center justify-between font-mono text-[11px]">
@@ -10404,6 +10406,7 @@
                     <option value="typescript" ${d.language === 'typescript' ? 'selected' : ''}>TypeScript</option>
                     <option value="python" ${d.language === 'python' ? 'selected' : ''}>Python</option>
                     <option value="cpp" ${d.language === 'cpp' ? 'selected' : ''}>C++</option>
+                  <option value="lua" ${d.language === 'lua' ? 'selected' : ''}>Lua</option>
                   </select>
                 </div>
                 ${state.createCodeTab === 'starter' ? `

@@ -1,4 +1,5 @@
 import type { LessonSeedInput } from './types.js';
+import { LUA_RAW_LESSON_CATALOG } from './lua-catalog.js';
 
 // ============================================================================
 // 52 Unique Lessons (104 Modules) — Zero (Print) to Master & Machine Engineering
@@ -262,10 +263,12 @@ function buildExpandedLesson(t: (typeof MORE_TOPICS)[number]): LessonSeedInput {
         pyCode: `def solve_a(nums):\n    acc = 0\n    for x in nums:\n        acc += x\n    return acc`,
         tsCode: `function solveA(nums: number[]): number {\n  let acc = 0;\n  for (let i = 0; i < nums.length; i++) acc += nums[i];\n  return acc;\n}`,
         cppCode: `int solveA(std::vector<int> nums) {\n  int acc = 0;\n  for (int x : nums) acc += x;\n  return acc;\n}`,
+        luaCode: `function solve_a(nums)\n  local acc = 0\n  for i = 1, #nums do\n    acc = acc + nums[i]\n  end\n  return acc\nend`,
         jsSig: 'solveA(nums: number[]): number',
         pySig: 'solve_a(nums: list[int]) -> int',
         tsSig: 'solveA(nums: number[]): number',
         cppSig: 'int solveA(std::vector<int> nums)',
+        luaSig: 'function solve_a(nums) -- -> integer',
         inputNodes: [1, 2, 3, 4],
       },
       {
@@ -281,10 +284,12 @@ function buildExpandedLesson(t: (typeof MORE_TOPICS)[number]): LessonSeedInput {
         pyCode: `def solve_b(nums):\n    return max(nums) if nums else 0`,
         tsCode: `function solveB(nums: number[]): number {\n  let best = nums[0] || 0;\n  for (let i = 1; i < nums.length; i++) if (nums[i] > best) best = nums[i];\n  return best;\n}`,
         cppCode: `int solveB(std::vector<int> nums) {\n  if (nums.empty()) return 0;\n  int best = nums[0];\n  for (int x : nums) if (x > best) best = x;\n  return best;\n}`,
+        luaCode: `function solve_b(nums)\n  if #nums == 0 then return 0 end\n  local best = nums[1]\n  for i = 2, #nums do\n    if nums[i] > best then best = nums[i] end\n  end\n  return best\nend`,
         jsSig: 'solveB(nums: number[]): number',
         pySig: 'solve_b(nums: list[int]) -> int',
         tsSig: 'solveB(nums: number[]): number',
         cppSig: 'int solveB(std::vector<int> nums)',
+        luaSig: 'function solve_b(nums) -- -> integer',
         inputNodes: [5, 12, 8, 19],
       },
     ],
@@ -318,10 +323,12 @@ export const ALL_LESSONS: LessonSeedInput[] = [
           pyCode: l.m1Py,
           tsCode: l.m1Ts,
           cppCode: l.m1Cpp,
+          luaCode: LUA_RAW_LESSON_CATALOG[l.num].m1Code,
           jsSig: l.m1Sig[0],
           pySig: l.m1Sig[1],
           tsSig: l.m1Sig[2],
           cppSig: l.m1Sig[3],
+          luaSig: LUA_RAW_LESSON_CATALOG[l.num].m1Sig,
           inputNodes: [1, 2, 3],
         },
         {
@@ -337,10 +344,12 @@ export const ALL_LESSONS: LessonSeedInput[] = [
           pyCode: l.m2Py,
           tsCode: l.m2Ts,
           cppCode: l.m2Cpp,
+          luaCode: LUA_RAW_LESSON_CATALOG[l.num].m2Code,
           jsSig: l.m2Sig[0],
           pySig: l.m2Sig[1],
           tsSig: l.m2Sig[2],
           cppSig: l.m2Sig[3],
+          luaSig: LUA_RAW_LESSON_CATALOG[l.num].m2Sig,
           inputNodes: [4, 5, 6],
         },
       ],

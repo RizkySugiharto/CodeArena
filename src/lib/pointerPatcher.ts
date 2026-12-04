@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 export interface PointerPatchOptions {
   code: string;
-  language?: 'javascript' | 'typescript' | 'python' | 'cpp' | string;
+  language?: 'javascript' | 'typescript' | 'python' | 'cpp' | 'lua' | string;
   snapshot: {
     stepIndex?: number;
     line?: number;

@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { basename, dirname, join } from 'node:path';
@@ -50,7 +50,7 @@ export const PAGE_ROUTES: Record<string, string> = {
 };
 
 const htmlCache = new Map<string, string>();
-const vendorCache = new Map<string, string>();
+const vendorCache = new Map<string, Buffer>();
 const isProd = process.env.NODE_ENV === 'production';
 
 async function serveHtmlFile(fileName: string) {
@@ -163,25 +163,75 @@ export function createApp() {
   // Serve real compiler & AST parser browser bundles directly from node_modules
   // Supports npm, pnpm (.pnpm store), and yarn via createRequire + cwd fallback.
   const nodeRequire = createRequire(import.meta.url);
-  const resolveVendorBundle = (pkgName: string, relPath: string): string | null => {
+  const resolveVendorBundle = (
+    pkgName: string,
+    relPaths: string[],
+    extFallback?: string
+  ): string | null => {
     const candidates: string[] = [];
+    const distDirs: string[] = [];
     try {
       const entry = nodeRequire.resolve(pkgName);
-      candidates.push(join(dirname(entry), basename(relPath)));
-      candidates.push(join(dirname(entry), '..', relPath));
+      const entryDir = dirname(entry);
+      distDirs.push(entryDir, join(entryDir, '..'), join(entryDir, '..', 'dist'));
+      for (const relPath of relPaths) {
+        candidates.push(join(entryDir, basename(relPath)));
+        candidates.push(join(entryDir, relPath));
+        candidates.push(join(entryDir, '..', relPath));
+      }
+      if (!extFallback && entry.endsWith('.js')) {
+        candidates.push(entry);
+      }
     } catch {
       // package not installed or not resolvable from module graph
     }
-    candidates.push(join(process.cwd(), 'node_modules', pkgName, relPath));
+    const cwdPkgDir = join(process.cwd(), 'node_modules', pkgName);
+    distDirs.push(join(cwdPkgDir, 'dist'), cwdPkgDir);
+    for (const relPath of relPaths) {
+      candidates.push(join(cwdPkgDir, relPath));
+    }
     for (const candidate of candidates) {
       if (existsSync(candidate)) return candidate;
+    }
+    if (extFallback) {
+      for (const dir of distDirs) {
+        try {
+          if (!existsSync(dir)) continue;
+          const match = readdirSync(dir).find((f) => f.endsWith(extFallback));
+          if (match) return join(dir, match);
+        } catch {
+          // ignore unreadable candidate directory
+        }
+      }
     }
     return null;
   };
 
-  const VENDOR_SPECS: Record<string, { pkg: string; rel: string }> = {
-    'acorn.js': { pkg: 'acorn', rel: join('dist', 'acorn.js') },
-    'typescript.js': { pkg: 'typescript', rel: join('lib', 'typescript.js') },
+  const VENDOR_SPECS: Record<
+    string,
+    { pkg: string; rels: string[]; contentType: string; extFallback?: string }
+  > = {
+    'acorn.js': {
+      pkg: 'acorn',
+      rels: [join('dist', 'acorn.js')],
+      contentType: 'application/javascript; charset=utf-8',
+    },
+    'typescript.js': {
+      pkg: 'typescript',
+      rels: [join('lib', 'typescript.js')],
+      contentType: 'application/javascript; charset=utf-8',
+    },
+    'wasmoon.js': {
+      pkg: 'wasmoon',
+      rels: [join('dist', 'index.js'), join('dist', 'wasmoon.js'), 'index.js'],
+      contentType: 'application/javascript; charset=utf-8',
+    },
+    'wasmoon.wasm': {
+      pkg: 'wasmoon',
+      rels: [join('dist', 'glue.wasm'), join('dist', 'wasmoon.wasm'), 'glue.wasm'],
+      contentType: 'application/wasm',
+      extFallback: '.wasm',
+    },
   };
 
   app.get('/vendor/:file', async (c) => {
@@ -190,7 +240,7 @@ export function createApp() {
     if (!spec) {
       return c.json({ error: 'Vendor asset not found' }, 404);
     }
-    const targetPath = resolveVendorBundle(spec.pkg, spec.rel);
+    const targetPath = resolveVendorBundle(spec.pkg, spec.rels, spec.extFallback);
     if (!targetPath) {
       return c.json(
         { error: `Vendor bundle ${file} unavailable. Run npm install or pnpm install.` },
@@ -200,11 +250,11 @@ export function createApp() {
     try {
       let content = vendorCache.get(file);
       if (!content) {
-        content = await readFile(targetPath, 'utf-8');
+        content = await readFile(targetPath);
         vendorCache.set(file, content);
       }
-      return c.body(content, 200, {
-        'Content-Type': 'application/javascript; charset=utf-8',
+      return c.body(new Uint8Array(content), 200, {
+        'Content-Type': spec.contentType,
         'Cache-Control': 'public, max-age=604800, immutable',
       });
     } catch {

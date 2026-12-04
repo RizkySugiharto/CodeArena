@@ -255,6 +255,87 @@
   PYTHON_TYPES.defaultdict = [...PYTHON_TYPES.defaultdict, ...PYTHON_TYPES.dict];
   PYTHON_TYPES.frozenset = PYTHON_TYPES.set.filter((m) => !['add', 'remove', 'discard', 'pop', 'clear', 'update'].includes(m.name));
 
+
+  // --------------------------------------------------------------------------
+  // LUA 5.4 STANDARD LIBRARY METADATA (Builtins, Modules & Keywords)
+  // --------------------------------------------------------------------------
+  const LUA_KEYWORDS = [
+    'and', 'break', 'do', 'else', 'elseif', 'end', 'false', 'for', 'function',
+    'goto', 'if', 'in', 'local', 'nil', 'not', 'or', 'repeat', 'return',
+    'then', 'true', 'until', 'while',
+  ];
+
+  const LUA_BUILTINS = [
+    { name: 'pairs', kind: 'function', signature: 'pairs(t: table) -> iterator', doc: 'Iterates over all key-value pairs in table `t`.' },
+    { name: 'ipairs', kind: 'function', signature: 'ipairs(t: table) -> iterator', doc: 'Iterates over sequential 1..#t integer indices in table `t`.' },
+    { name: 'next', kind: 'function', signature: 'next(t: table [, index]) -> key, value', doc: 'Returns the next key-value pair in table `t`.' },
+    { name: 'print', kind: 'function', signature: 'print(...)', doc: 'Prints values to CodeArena stdout separated by tabs.' },
+    { name: 'tonumber', kind: 'function', signature: 'tonumber(e [, base]) -> number | nil', doc: 'Converts string/value `e` to a number.' },
+    { name: 'tostring', kind: 'function', signature: 'tostring(v) -> string', doc: 'Converts any value `v` to a string.' },
+    { name: 'type', kind: 'function', signature: 'type(v) -> string', doc: 'Returns the Lua runtime type name ("nil", "number", "string", "boolean", "table", "function").' },
+    { name: 'select', kind: 'function', signature: 'select(index, ...)', doc: 'Returns arguments after `index` or `"#"` for vararg count.' },
+    { name: 'pcall', kind: 'function', signature: 'pcall(f, ...args) -> ok, result', doc: 'Calls function `f` in protected mode.' },
+    { name: 'assert', kind: 'function', signature: 'assert(v [, message])', doc: 'Raises an error if `v` is false or nil.' },
+    { name: 'error', kind: 'function', signature: 'error(message [, level])', doc: 'Terminates the current protected call with an error message.' },
+    { name: 'rawget', kind: 'function', signature: 'rawget(t, k)', doc: 'Gets `t[k]` without invoking metamethods.' },
+    { name: 'rawset', kind: 'function', signature: 'rawset(t, k, v)', doc: 'Sets `t[k] = v` without invoking metamethods.' },
+    { name: 'rawlen', kind: 'function', signature: 'rawlen(v) -> integer', doc: 'Returns raw length of table or string without invoking `__len`.' },
+    { name: 'setmetatable', kind: 'function', signature: 'setmetatable(t, metatable) -> table', doc: 'Sets the metatable for table `t`.' },
+    { name: 'getmetatable', kind: 'function', signature: 'getmetatable(object)', doc: 'Returns the metatable of `object` if present.' },
+    { name: 'ListNode', kind: 'function', signature: 'ListNode(val, next?, prev?) -> table', doc: 'Creates a CodeArena linked-list node table `{ val, next, prev }`.' },
+    { name: 'TreeNode', kind: 'function', signature: 'TreeNode(val, left?, right?) -> table', doc: 'Creates a CodeArena binary-tree node table `{ val, left, right }`.' },
+  ];
+
+  const LUA_MODULES = {
+    table: [
+      { name: 'insert', kind: 'method', signature: 'table.insert(list, [pos,] value)', doc: 'Inserts element `value` at position `pos` (default `#list + 1`).' },
+      { name: 'remove', kind: 'method', signature: 'table.remove(list [, pos]) -> value', doc: 'Removes and returns element at `pos` (default `#list`).' },
+      { name: 'sort', kind: 'method', signature: 'table.sort(list [, comp])', doc: 'Sorts list elements in-place in 1..#list order.' },
+      { name: 'concat', kind: 'method', signature: 'table.concat(list [, sep [, i [, j]]]) -> string', doc: 'Concatenates sequence elements into a single string.' },
+      { name: 'move', kind: 'method', signature: 'table.move(a1, f, e, t [, a2]) -> table', doc: 'Moves elements `a1[f..e]` to `a2[t..]`.' },
+      { name: 'pack', kind: 'method', signature: 'table.pack(...) -> table', doc: 'Returns a new table with all arguments stored at `1..n` and field `n`.' },
+      { name: 'unpack', kind: 'method', signature: 'table.unpack(list [, i [, j]]) -> ...', doc: 'Returns elements from the given list as multiple return values.' },
+    ],
+    string: [
+      { name: 'sub', kind: 'method', signature: 'string.sub(s, i [, j]) -> string', doc: 'Returns 1-based substring of `s` from index `i` to `j`.' },
+      { name: 'len', kind: 'method', signature: 'string.len(s) -> integer', doc: 'Returns byte length of string `s`.' },
+      { name: 'lower', kind: 'method', signature: 'string.lower(s) -> string', doc: 'Returns lowercase copy of `s`.' },
+      { name: 'upper', kind: 'method', signature: 'string.upper(s) -> string', doc: 'Returns uppercase copy of `s`.' },
+      { name: 'find', kind: 'method', signature: 'string.find(s, pattern [, init [, plain]]) -> i, j', doc: 'Looks for the first match of `pattern` in `s`.' },
+      { name: 'match', kind: 'method', signature: 'string.match(s, pattern [, init])', doc: 'Extracts the first capture matching `pattern` in `s`.' },
+      { name: 'gmatch', kind: 'method', signature: 'string.gmatch(s, pattern) -> iterator', doc: 'Returns an iterator over all pattern matches in `s`.' },
+      { name: 'gsub', kind: 'method', signature: 'string.gsub(s, pattern, repl [, n]) -> string, count', doc: 'Replaces occurrences of `pattern` with `repl`.' },
+      { name: 'byte', kind: 'method', signature: 'string.byte(s [, i [, j]]) -> ...integer', doc: 'Returns internal numeric codes of characters `s[i..j]`.' },
+      { name: 'char', kind: 'method', signature: 'string.char(...) -> string', doc: 'Converts byte integers into a string.' },
+      { name: 'rep', kind: 'method', signature: 'string.rep(s, n [, sep]) -> string', doc: 'Repeats string `s` `n` times.' },
+      { name: 'reverse', kind: 'method', signature: 'string.reverse(s) -> string', doc: 'Returns reversed string `s`.' },
+      { name: 'format', kind: 'method', signature: 'string.format(fmt, ...) -> string', doc: 'Returns a formatted string using printf-style specifiers.' },
+    ],
+    math: [
+      { name: 'abs', kind: 'method', signature: 'math.abs(x) -> number', doc: 'Absolute value of `x`.' },
+      { name: 'floor', kind: 'method', signature: 'math.floor(x) -> integer', doc: 'Largest integral value <= `x`.' },
+      { name: 'ceil', kind: 'method', signature: 'math.ceil(x) -> integer', doc: 'Smallest integral value >= `x`.' },
+      { name: 'max', kind: 'method', signature: 'math.max(x, ...) -> number', doc: 'Returns the maximum argument.' },
+      { name: 'min', kind: 'method', signature: 'math.min(x, ...) -> number', doc: 'Returns the minimum argument.' },
+      { name: 'sqrt', kind: 'method', signature: 'math.sqrt(x) -> number', doc: 'Square root of `x`.' },
+      { name: 'fmod', kind: 'method', signature: 'math.fmod(x, y) -> number', doc: 'Remainder of `x / y` rounding toward zero.' },
+      { name: 'log', kind: 'method', signature: 'math.log(x [, base]) -> number', doc: 'Logarithm of `x` in given `base` (default natural log).' },
+      { name: 'exp', kind: 'method', signature: 'math.exp(x) -> number', doc: 'Returns `e^x`.' },
+      { name: 'huge', kind: 'property', signature: 'math.huge: number', doc: 'Positive infinity (`inf`).' },
+      { name: 'pi', kind: 'property', signature: 'math.pi: number', doc: 'Value of pi (3.141592653589793).' },
+      { name: 'maxinteger', kind: 'property', signature: 'math.maxinteger: integer', doc: 'Maximum 64-bit integer value.' },
+      { name: 'mininteger', kind: 'property', signature: 'math.mininteger: integer', doc: 'Minimum 64-bit integer value.' },
+      { name: 'type', kind: 'method', signature: 'math.type(x) -> "integer" | "float" | nil', doc: 'Distinguishes Lua integers from floats.' },
+    ],
+    utf8: [
+      { name: 'char', kind: 'method', signature: 'utf8.char(...) -> string', doc: 'Encodes Unicode code points into UTF-8.' },
+      { name: 'codes', kind: 'method', signature: 'utf8.codes(s) -> iterator', doc: 'Iterates over UTF-8 code points in `s`.' },
+      { name: 'codepoint', kind: 'method', signature: 'utf8.codepoint(s [, i [, j]]) -> ...integer', doc: 'Returns code points of characters in `s`.' },
+      { name: 'len', kind: 'method', signature: 'utf8.len(s [, i [, j]]) -> integer | nil', doc: 'Returns number of UTF-8 characters in `s`.' },
+      { name: 'offset', kind: 'method', signature: 'utf8.offset(s, n [, i]) -> integer | nil', doc: 'Returns byte position of the `n`-th UTF-8 character.' },
+    ],
+  };
+
   const PYTHON_BUILTINS = [
     mkFn('len', 'obj: Sized', 'int', 'Return the number of items in a container.', 'function'),
     mkFn('range', 'start: int, stop: int = ..., step: int = 1', 'range', 'Return an object that produces a sequence of integers from start to stop by step.', 'class'),
@@ -894,6 +975,53 @@
         }
         lines.push('');
       }
+    } else if (norm === 'lua') {
+      const fnRe = /^([ \t]*)(?:local\s+)?function\s+([A-Za-z_][A-Za-z0-9_.:]*)\s*\(([^)]*)\)/;
+      const localRe = /^([ \t]*)local\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$/;
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const ln = i + 1;
+        const fm = fnRe.exec(line);
+        if (fm) {
+          const name = fm[2];
+          const params = fm[3].split(',').map((p) => p.trim()).filter((p) => p && p !== '...');
+          const col = line.indexOf(name) + 1;
+          const sym = {
+            name, kind: 'function', detail: `function ${name}(${params.join(', ')})`,
+            signature: `function ${name}(${params.join(', ')})`,
+            params: params.map((p) => ({ name: p, type: 'any' })), returnType: 'any',
+            line: ln, column: col,
+            range: { startLineNumber: ln, startColumn: col, endLineNumber: ln, endColumn: col + name.length },
+            selectionRange: { startLineNumber: ln, startColumn: col, endLineNumber: ln, endColumn: col + name.length },
+            children: [],
+          };
+          symbols.push(sym);
+          functions.set(name, sym);
+          variables.set(name, { name, type: 'function', line: ln, column: col, detail: sym.signature });
+          params.forEach((p) => {
+            const pCol = Math.max(1, line.indexOf(p, col) + 1);
+            variables.set(p, { name: p, type: 'any', line: ln, column: pCol, detail: `(param) ${p}` });
+          });
+          continue;
+        }
+        const lm = localRe.exec(line);
+        if (lm) {
+          const vName = lm[2];
+          const rhs = lm[3].trim();
+          const col = line.indexOf(vName) + 1;
+          let vType = 'any';
+          const ownKeys = [];
+          if (rhs.startsWith('{')) {
+            vType = 'table';
+            const keyRe = /\b([A-Za-z_][A-Za-z0-9_]*)\s*=/g;
+            let km;
+            while ((km = keyRe.exec(rhs)) !== null) ownKeys.push(km[1]);
+          } else if (rhs.startsWith('"') || rhs.startsWith("'")) vType = 'string';
+          else if (/^-?\d/.test(rhs)) vType = 'number';
+          else if (rhs === 'true' || rhs === 'false') vType = 'boolean';
+          variables.set(vName, { name: vName, type: vType, line: ln, column: col, detail: `(local) ${vName}: ${vType}`, ownKeys });
+        }
+      }
     } else if (norm === 'cpp') {
       lines.push('// Virtual C++20 Standard Template Library & CodeArena Declarations (<stl.hpp>)');
       lines.push('// Press Esc to close Peek Definition.');
@@ -953,11 +1081,34 @@
       }
     }
 
+    if (norm === 'lua') {
+      lines.push('-- CodeArena Lua 5.4 Standard Library Reference');
+      lines.push('');
+      for (const b of LUA_BUILTINS) {
+        index.set(b.name, lines.length + 1);
+        lines.push(`-- ${b.doc}`);
+        lines.push(`function ${b.signature} end`);
+        lines.push('');
+      }
+      for (const [modName, members] of Object.entries(LUA_MODULES)) {
+        index.set(modName, lines.length + 1);
+        lines.push(`--- Module ${modName}`);
+        for (const m of members) {
+          index.set(`${modName}.${m.name}`, lines.length + 1);
+          lines.push(`-- ${m.doc}`);
+          lines.push(`function ${m.signature} end`);
+        }
+        lines.push('');
+      }
+    }
+
     const result = {
       uri: norm === 'python'
         ? 'inmemory://codearena-stdlib/builtins.pyi'
         : norm === 'cpp'
         ? 'inmemory://codearena-stdlib/stl.hpp'
+        : norm === 'lua'
+        ? 'inmemory://codearena-stdlib/lua54.lua'
         : 'inmemory://codearena-stdlib/lib.es2022.d.ts',
       language: norm,
       content: lines.join('\n'),
@@ -977,6 +1128,7 @@
     if (raw === 'ts' || raw === 'typescript') return 'typescript';
     if (raw === 'py' || raw === 'python') return 'python';
     if (raw === 'c++' || raw === 'cpp' || raw === 'cc' || raw === 'cxx') return 'cpp';
+    if (raw === 'lua' || raw === 'lua5.4' || raw === 'lua 5.4') return 'lua';
     return 'javascript';
   }
 
@@ -1125,6 +1277,11 @@
         idx -= 2;
         startIdx = idx + 1;
         continue;
+      }
+      if (norm === 'lua' && ch === ':' && before[idx - 1] !== ':') {
+        operator = ':';
+        opIdx = idx;
+        break;
       }
       if (norm === 'cpp' && ch === ':' && before[idx - 1] === ':') {
         idx -= 2;
@@ -2120,7 +2277,41 @@
       };
 
       // C++ `std::` namespace
-      if (norm === 'cpp' && access.operator === '::') {
+      if (norm === 'lua' && access) {
+      const recv = String(access.receiverExpr || '').trim();
+      const modMembers = LUA_MODULES[recv];
+      if (modMembers && access.operator === '.') {
+        const filtered = modMembers
+          .filter((m) => !access.prefix || m.name.toLowerCase().startsWith(access.prefix.toLowerCase()))
+          .map((m) => ({
+            label: m.name, kind: m.kind, detail: m.signature, doc: m.doc,
+            insert: m.kind === 'method' ? `${m.name}()` : m.name, priority: 1,
+          }));
+        return { mode: 'member', prefix: access.prefix || '', items: filtered };
+      }
+      if (access.operator === ':') {
+        const filtered = LUA_MODULES.string
+          .filter((m) => !access.prefix || m.name.toLowerCase().startsWith(access.prefix.toLowerCase()))
+          .map((m) => ({
+            label: m.name, kind: 'method', detail: m.signature, doc: m.doc,
+            insert: `${m.name}()`, priority: 1,
+          }));
+        return { mode: 'member', prefix: access.prefix || '', items: filtered };
+      }
+      const rtShape = extraCtx && extraCtx.runtimeShapes && extraCtx.runtimeShapes[recv];
+      const varInfo = analysis.variables && analysis.variables.get(recv);
+      const keys = new Set([...(rtShape?.keys || []), ...(varInfo?.ownKeys || [])]);
+      if (keys.size > 0) {
+        const items = Array.from(keys)
+          .filter((k) => !access.prefix || k.toLowerCase().startsWith(access.prefix.toLowerCase()))
+          .map((k) => ({
+            label: k, kind: 'property', detail: `(lua table field) ${recv}.${k}`,
+            doc: `Field \`${k}\` on Lua table \`${recv}\`.`, insert: k, priority: 1,
+          }));
+        return { mode: 'member', prefix: access.prefix || '', items };
+      }
+    }
+    if (norm === 'cpp' && access.operator === '::') {
         if (access.receiverExpr === 'std') {
           CPP_STD_NAMESPACE.forEach((m) => push(toCompletionItem(m)));
         } else if (analysis.classMap.has(access.receiverExpr)) {
@@ -2235,6 +2426,17 @@
         insert: kw,
         priority: 4,
       }));
+    } else if (norm === 'lua') {
+      LUA_BUILTINS.forEach((b) => push({ ...toCompletionItem(b), priority: 2 }));
+      Object.keys(LUA_MODULES).forEach((mod) => push({
+        label: mod, kind: 'module', detail: `(lua stdlib) ${mod}`,
+        doc: `Lua 5.4 standard library \`${mod}\` (${LUA_MODULES[mod].length} members).`,
+        insert: mod, priority: 2,
+      }));
+      LUA_KEYWORDS.forEach((kw) => push({
+        label: kw, kind: 'keyword', detail: `keyword · ${kw}`,
+        doc: `Lua 5.4 keyword \`${kw}\`.`, insert: kw, priority: 4,
+      }));
     } else if (norm === 'cpp') {
       push({ label: 'std', kind: 'module', detail: 'namespace std', doc: 'C++ Standard Library namespace.', insert: 'std', priority: 2 });
       push({ label: 'ListNode', kind: 'struct', detail: 'struct ListNode { int val; ListNode* next; }', doc: 'CodeArena linked-list node.', insert: 'ListNode', priority: 2 });
@@ -2337,6 +2539,16 @@
       if (PYTHON_MODULES[word]) {
         return formatHover(`(module) ${word}`, `Python standard library module \`${word}\` (${PYTHON_MODULES[word].length} exported symbols).`, 'python');
       }
+    } else if (norm === 'lua') {
+      const b = LUA_BUILTINS.find((x) => x.name === word);
+      if (b) return formatHover(b.signature, b.doc, 'lua');
+      if (LUA_MODULES[word]) {
+        return formatHover(`(lua stdlib) ${word}`, `Lua 5.4 standard library \`${word}\` (${LUA_MODULES[word].length} members).`, 'lua');
+      }
+      for (const [, members] of Object.entries(LUA_MODULES)) {
+        const hit = members.find((m) => m.name === word);
+        if (hit) return formatHover(hit.signature, hit.doc, 'lua');
+      }
     } else if (norm === 'cpp') {
       const s = CPP_STD_NAMESPACE.find((x) => x.name === word);
       if (s) return formatHover(s.signature, s.doc, 'cpp');
@@ -2418,7 +2630,10 @@
           }
         }
         if (!callable && norm === 'python') {
-          callable = PYTHON_BUILTINS.find((b) => b.name === fnName);
+          callable = norm === 'lua'
+        ? (LUA_BUILTINS.find((b) => b.name === fnName) ||
+           Object.entries(LUA_MODULES).flatMap(([m, list]) => list.map((it) => ({ ...it, fullName: `${m}.${it.name}` }))).find((it) => it.fullName === fnName || it.name === fnName))
+        : PYTHON_BUILTINS.find((b) => b.name === fnName);
         }
         if (!callable && norm === 'cpp') {
           callable = CPP_STD_NAMESPACE.find((s) => s.name === fnName);
@@ -2563,6 +2778,33 @@
         .replace(/\n{3,}/g, '\n\n');
     }
 
+    if (norm === 'lua') {
+      let depth = 0;
+      const formatted = [];
+      for (let i = 0; i < lines.length; i++) {
+        const trimmed = lines[i].trim();
+        if (!trimmed) {
+          if (formatted.length > 0 && formatted[formatted.length - 1] !== '') formatted.push('');
+          continue;
+        }
+        const codeOnly = trimmed.replace(/--.*$/, '').replace(/(["'])(?:\\.|(?!\1).)*\1/g, '""');
+        const dedentBefore = /^(?:end\b|else\b|elseif\b|until\b|\})/.test(codeOnly);
+        if (dedentBefore) depth = Math.max(0, depth - 1);
+        formatted.push(`${unit.repeat(depth)}${trimmed}`);
+        const opensBlock =
+          /\b(?:function|then|do|repeat)\b/.test(codeOnly) ||
+          /\{\s*$/.test(codeOnly);
+        const closesSameLine =
+          /\bend\b/.test(codeOnly) || /\buntil\b/.test(codeOnly) || /^\s*\}/.test(codeOnly);
+        if (opensBlock && !closesSameLine) {
+          depth++;
+        } else if (/^(?:else\b|elseif\b)/.test(codeOnly) && !/\bend\b/.test(codeOnly)) {
+          depth++;
+        }
+      }
+      return formatted.join('\n').replace(/\n+$/, '\n');
+    }
+
     // Brace-based formatter for JS / TS / C++
     let depth = 0;
     const formatted = [];
@@ -2630,5 +2872,8 @@
     PYTHON_MODULES,
     CPP_TYPES,
     CPP_STD_NAMESPACE,
+    LUA_BUILTINS,
+    LUA_MODULES,
+    LUA_KEYWORDS,
   };
 })(window);

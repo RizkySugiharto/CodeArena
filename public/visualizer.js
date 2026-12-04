@@ -521,7 +521,7 @@
                 <tbody>
                   ${rows.map((rCells, rIdx) => `
                     <tr>
-                      <td class="pr-2 text-[10px] text-light-on-surface-variant dark:text-dark-on-surface-variant">[${rIdx}]</td>
+                      <td class="pr-2 text-[10px] text-light-on-surface-variant dark:text-dark-on-surface-variant">[${rIdx + (Number(v.indexBase) || 0)}]</td>
                       ${rCells.map((cell) => `
                         <td class="px-2 py-1 border ${cell.changed ? 'bg-amber-ai/20 border-amber-ai text-amber-ai font-bold' : 'bg-light-surface dark:bg-dark-surface border-light-outline dark:border-dark-outline'} text-center">${esc(cell.value)}</td>
                       `).join('')}
@@ -549,7 +549,7 @@
               ${v.mutated ? '<span class="px-1.5 py-0.5 rounded bg-amber-ai/20 text-amber-ai text-[10px]">UPDATED</span>' : ''}
             </div>
             ${entries.length === 0
-              ? '<div class="text-xs text-light-on-surface-variant dark:text-dark-on-surface-variant">{ } (empty)</div>'
+              ? `<div class="text-xs text-light-on-surface-variant dark:text-dark-on-surface-variant">${v.type === 'table (empty)' ? '{ } (empty table)' : '{ } (empty)'}</div>`
               : `<div class="flex flex-wrap items-center gap-1.5 text-[11px]">
                   ${entries.map((ent) => `
                     <div class="inline-flex items-center gap-1.5 w-fit max-w-full px-2 py-1 rounded border ${

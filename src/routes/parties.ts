@@ -14,7 +14,7 @@ import { queryUserPartyHistory } from '../lib/queries.js';
 
 export const partiesRoutes = new Hono<{ Variables: AppVariables }>();
 
-const languageEnum = z.enum(['javascript', 'python', 'typescript', 'cpp']);
+const languageEnum = z.enum(['javascript', 'python', 'typescript', 'cpp', 'lua']);
 
 const createPartySchema = z
   .object({

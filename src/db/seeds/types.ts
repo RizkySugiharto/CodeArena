@@ -2,8 +2,9 @@ import type { CaseTestJson, SuiteTimeLimitsJson, SupportedLanguage } from '../sc
 import type { schema } from '../index.js';
 import { buildSeedTestGeneratorCode, suiteLimitsForDifficulty } from './test-generators.js';
 import { dryRunWithReferenceSolution, executeTestGenerator } from '../../lib/testkit.js';
+import { LUA_CASE_CATALOG } from './lua-catalog.js';
 
-export const ALL_LANGS: SupportedLanguage[] = ['javascript', 'python', 'typescript', 'cpp'];
+export const ALL_LANGS: SupportedLanguage[] = ['javascript', 'python', 'typescript', 'cpp', 'lua'];
 
 export interface CaseSeedInput {
   id: string;
@@ -25,6 +26,9 @@ export interface CaseSeedInput {
   pySig: string;
   tsSig: string;
   cppSig: string;
+  luaStarter?: string;
+  luaSolution?: string;
+  luaSig?: string;
   inputExample: string;
   expectedExample: string;
   tests: CaseTestJson[];
@@ -49,6 +53,8 @@ export interface LessonModuleSeedInput {
   pySig: string;
   tsSig: string;
   cppSig: string;
+  luaCode: string;
+  luaSig: string;
   inputNodes: number[];
 }
 
@@ -132,18 +138,21 @@ export function toCaseInserts(
         python: c.pyStarter,
         typescript: c.tsStarter,
         cpp: c.cppStarter,
+        lua: c.luaStarter ?? LUA_CASE_CATALOG[c.id]?.starter ?? c.pyStarter,
       },
       solutionCodeByLang: {
         javascript: c.jsSolution,
         python: c.pySolution,
         typescript: c.tsSolution,
         cpp: c.cppSolution,
+        lua: c.luaSolution ?? LUA_CASE_CATALOG[c.id]?.solution ?? c.pySolution,
       },
       fnSignatureByLang: {
         javascript: c.jsSig,
         python: c.pySig,
         typescript: c.tsSig,
         cpp: c.cppSig,
+        lua: c.luaSig ?? LUA_CASE_CATALOG[c.id]?.sig ?? c.pySig,
       },
       inputExample: firstBasic?.inputDisplay || c.inputExample,
       expectedExample: firstBasic?.expectedDisplay || c.expectedExample,
@@ -198,18 +207,21 @@ export function toLessonInserts(items: LessonSeedInput[]): {
           python: m.pyCode,
           typescript: m.tsCode,
           cpp: m.cppCode,
+          lua: m.luaCode,
         },
         solutionCodeByLang: {
           javascript: m.jsCode,
           python: m.pyCode,
           typescript: m.tsCode,
           cpp: m.cppCode,
+          lua: m.luaCode,
         },
         fnSignatureByLang: {
           javascript: m.jsSig,
           python: m.pySig,
           typescript: m.tsSig,
           cpp: m.cppSig,
+          lua: m.luaSig,
         },
         inputNodes: m.inputNodes,
         inputJson: JSON.stringify(m.inputNodes),

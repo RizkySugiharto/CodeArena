@@ -12,6 +12,7 @@ import {
 } from '../src/routes/parties.js';
 import { createApp, PAGE_ROUTES } from '../src/app.js';
 import { ALL_SEED_CASES, ALL_SEED_LESSONS } from '../src/db/seed.js';
+import { toCaseInserts, toLessonInserts } from '../src/db/seeds/types.js';
 import { buildSeedTestGeneratorCode, suiteLimitsForDifficulty } from '../src/db/seeds/test-generators.js';
 import { validateAndCompileCaseTests, validateTestGenerator } from '../src/lib/testkit.js';
 import { patchPointerAssignment } from '../src/lib/pointerPatcher.js';
@@ -864,4 +865,216 @@ test('Centralized CODEARENA_TIMEOUTS, persistent JS/TS worker, two-phase watchdo
   assert.ok(cppWorkerSrc.includes('_ca_flush_tail_steps()'), 'C++ worker must flush head+tail ring buffer');
   assert.ok(!cppWorkerSrc.includes('std::exit(0)'), 'C++ worker must not hard-abort on step count');
   assert.ok(appSrc.includes('state.arenaTraceTruncated'), 'Arena UI must render truncation badge when >5,000 steps');
+});
+test('Lua 5.4 WASM worker: local-only /vendor/wasmoon.* serving, return/tail-call instrumenter, trace builder, shape-aware grading & Crime Scene patching', async () => {
+  // 1. Verify src/app.ts serves /vendor/wasmoon.js & /vendor/wasmoon.wasm with application/wasm MIME
+  const appTs = readFileSync(join(process.cwd(), 'src/app.ts'), 'utf8');
+  assert.ok(appTs.includes("'wasmoon.js'"), 'src/app.ts must expose /vendor/wasmoon.js');
+  assert.ok(appTs.includes("'wasmoon.wasm'"), 'src/app.ts must expose /vendor/wasmoon.wasm');
+  assert.ok(appTs.includes("contentType: 'application/wasm'"), '/vendor/wasmoon.wasm must serve application/wasm MIME');
+
+  // 2. Verify public/lua-worker.js enforces strict local /vendor/ loading (ZERO CDN fallback)
+  const luaWorkerSrc = readFileSync(join(process.cwd(), 'public/lua-worker.js'), 'utf8');
+  assert.ok(luaWorkerSrc.includes("const WASMOON_JS_URL = '/vendor/wasmoon.js';"));
+  assert.ok(luaWorkerSrc.includes("const WASMOON_WASM_URL = '/vendor/wasmoon.wasm';"));
+  assert.ok(!/https?:\/\/[^\s'"]*wasmoon/i.test(luaWorkerSrc), 'lua-worker.js must NOT contain any CDN fallback URL for wasmoon');
+  assert.ok(luaWorkerSrc.includes("phase: 'executing'"), 'lua-worker.js must emit run-phase executing');
+  assert.ok(luaWorkerSrc.includes('const MAX_VISUAL_FRAMES = 5000;'), 'lua-worker.js must enforce 5,000-frame ring buffer');
+
+  // Load lua-worker.js exported helpers in CommonJS sandbox
+  const mod: { exports: Record<string, any> } = { exports: {} };
+  new Function('module', 'exports', luaWorkerSrc)(mod, mod.exports);
+  const lw = mod.exports;
+
+  // 3. Return & tail-call instrumenter preserves exact 1:1 line count & ignores comments/strings
+  const sampleLua = [
+    '-- return inside comment should stay untouched',
+    'local function helper(x)',
+    '  return x * 2, x + 1',
+    'end',
+    'function solve(n)',
+    '  local label = "return 999"',
+    '  if n == 0 then return end',
+    '  return helper(n)',
+    'end',
+  ].join('\n');
+  const inst = lw.instrumentLuaReturns(sampleLua);
+  assert.equal(inst.split('\n').length, sampleLua.split('\n').length, 'instrumentLuaReturns must preserve exact 1:1 line numbers');
+  assert.ok(inst.includes('-- return inside comment should stay untouched'));
+  assert.ok(inst.includes('local label = "return 999"'));
+  assert.ok(inst.includes('table.pack(x * 2, x + 1)'), 'Must capture multi-return expressions');
+  assert.ok(inst.includes('table.pack(helper(n))'), 'Must wrap tail calls so recursion frames remain visible in Call Stack');
+  assert.ok(inst.includes('__ca_ret({ n = 0 })'), 'Must handle bare return statements');
+
+  // 4. Shape-aware empty table {} grading
+  assert.equal(lw.deepEqualLua({ __ca_empty_table: true }, []), true, 'Empty Lua table {} must match expected []');
+  assert.equal(lw.deepEqualLua({ __ca_empty_table: true }, {}), true, 'Empty Lua table {} must match expected {}');
+  assert.equal(lw.deepEqualLua({ __ca_empty_table: true }, [1]), false, 'Empty Lua table {} must not match non-empty [1]');
+  assert.deepEqual(lw.normalizeLuaResultForDisplay({ __ca_empty_table: true }, []), []);
+  assert.deepEqual(lw.normalizeLuaResultForDisplay({ __ca_empty_table: true }, {}), {});
+
+  // 5. Trace post-processor: 1-based arrays/matrices, mutation diffs, BFS leak & DFS cycle detection
+  const fakeFrames = [
+    {
+      line: 2,
+      stack: [
+        {
+          fn: 'remove_tail',
+          line: 2,
+          vars: [
+            { name: 'i', k: 'prim', t: 'integer', s: '1', rv: 1, scope: 'local' },
+            { name: 'arr', k: 'array', t: 'table[2]', s: '{10, 20}', ref: '0x1000', items: [{ idx: 1, value: '10' }, { idx: 2, value: '20' }], length: 2, scope: 'local' },
+            { name: 'grid', k: 'matrix', t: 'table[1×2]', s: '0x1040', ref: '0x1040', rows: [[{ value: '1' }, { value: '2' }]], indexBase: 1, scope: 'local' },
+            { name: 'head', k: 'ptr', t: 'table (node)', s: '0x1080', ref: '0x1080', entries: [{ key: 'val', value: '10' }], scope: 'local' },
+          ],
+        },
+      ],
+      heap: [
+        { id: '0x1080', kind: 'ListNode', label: 'val: 10', fields: { val: { value: '10' }, next: { value: '0x10C0', refId: '0x10C0' } } },
+        { id: '0x10C0', kind: 'ListNode', label: 'val: 20', fields: { val: { value: '20' }, next: { value: '0x1080', refId: '0x1080' } } },
+      ],
+      edges: [
+        { fromId: '0x1080', field: 'next', toId: '0x10C0', kind: 'pointer' },
+        { fromId: '0x10C0', field: 'next', toId: '0x1080', kind: 'pointer' },
+      ],
+      stdout: [],
+    },
+    {
+      line: 4,
+      stack: [
+        {
+          fn: 'remove_tail',
+          line: 4,
+          vars: [
+            { name: 'i', k: 'prim', t: 'integer', s: '2', rv: 2, scope: 'local' },
+            { name: 'head', k: 'ptr', t: 'table (node)', s: '0x1080', ref: '0x1080', entries: [{ key: 'val', value: '10' }], scope: 'local' },
+            { name: 'return', k: 'ptr', t: 'table (node)', s: '0x1080', ref: '0x1080', entries: [{ key: 'val', value: '10' }], scope: 'local' },
+          ],
+        },
+      ],
+      heap: [
+        { id: '0x1080', kind: 'ListNode', label: 'val: 10', fields: { val: { value: '10' } } },
+        { id: '0x10C0', kind: 'ListNode', label: 'val: 20', fields: { val: { value: '20' } } },
+      ],
+      edges: [],
+      stdout: ['done'],
+    },
+  ];
+  const { trace } = lw.buildLuaTraceSteps(fakeFrames);
+  assert.equal(trace.length, 2);
+  assert.equal(trace[0].cycleAddresses.length, 2, 'Must detect 2-node cycle on step 0');
+  assert.equal(trace[0].isLeaked, false);
+  assert.equal(trace[1].isLeaked, true, 'Must detect leaked unreachable node 0x10C0 on step 1');
+  assert.deepEqual(trace[1].leakedAddresses, ['0x10C0']);
+  const arrVar = trace[0].variables.find((v: any) => v.name === 'arr');
+  assert.equal(arrVar.items[0].idx, 1, 'Lua 1D sequence must preserve 1-based indices');
+  const matVar = trace[0].variables.find((v: any) => v.name === 'grid');
+  assert.equal(matVar.indexBase, 1, 'Lua 2D matrix must set indexBase = 1');
+  const iStep1 = trace[1].variables.find((v: any) => v.name === 'i');
+  assert.equal(iStep1.mutated, true);
+  assert.equal(iStep1.prevValue, '1');
+  assert.ok(trace[1].variables.some((v: any) => v.name === 'return'), 'Return value must be captured in variables[]');
+
+  // 6. Crime Scene Lua pointer patching (nil, dot access, no semicolons, idempotent)
+  const luaBuggy = [
+    'function remove_tail(head)',
+    '  local curr = head',
+    '  while curr.next and curr.next.next do',
+    '    curr = curr.next',
+    '  end',
+    '  return head',
+    'end',
+  ].join('\n');
+  const luaPatch = patchPointerAssignment({
+    code: luaBuggy,
+    language: 'lua',
+    snapshot: {
+      stepIndex: 2,
+      line: 4,
+      callStack: [{ fnName: 'remove_tail', line: 4, typedLocals: { curr: { value: '0x1000', type: 'table (node)', refId: '0x1000' } } }],
+      heap: [{ id: '0x1000' }, { id: '0x1040' }],
+      edges: [{ fromId: '0x1000', field: 'next', toId: '0x1040', kind: 'pointer' }],
+    },
+    fromNodeId: '0x1000',
+    field: 'next',
+    toNodeId: 'NULL',
+  });
+  assert.equal(luaPatch.patched, true);
+  assert.equal(luaPatch.statement, 'curr.next = nil');
+  assert.ok(luaPatch.code.includes('curr.next = nil'));
+
+  // 7. Lua IntelliSense & LangEngines (table., string., math., utf8., formatting)
+  const leSrc = readFileSync(join(process.cwd(), 'public/lang-engines.js'), 'utf8');
+  const fakeWin: Record<string, any> = {};
+  new Function('window', leSrc)(fakeWin);
+  const LE = fakeWin.CodeArenaLangEngines;
+  assert.equal(LE.normalizeLang('lua'), 'lua');
+  const tblComp = LE.getCompletions('table.', 6, 'lua');
+  assert.ok(tblComp.items.some((it: any) => it.label === 'insert'), 'Lua table. completions must include insert');
+  const strComp = LE.getCompletions('string.', 7, 'lua');
+  assert.ok(strComp.items.some((it: any) => it.label === 'sub'), 'Lua string. completions must include sub');
+  const hover = LE.getHoverInfo('pairs(t)', 1, 2, 'pairs', 'lua');
+  assert.ok(hover && hover.contents, 'Lua hover must resolve stdlib builtins');
+
+  // 8. Frontend CODEARENA_TIMEOUTS.lua & UI wiring
+  const bridgeSrc = readFileSync(join(process.cwd(), 'public/api-bridge.js'), 'utf8');
+  assert.ok(bridgeSrc.includes('lua: { bootMs: 20000, execMs: 15000, testMultiplier: 3, testMinMs: 150 }'));
+  assert.ok(bridgeSrc.includes('window.CodeArenaLuaWarmup'));
+  assert.ok(bridgeSrc.includes('window.CodeArenaLuaLint'));
+
+  // 9. Full Seed Catalog Parity: all 130 cases & 52 lessons (104 modules) include Lua
+  const caseInserts = toCaseInserts(ALL_SEED_CASES, 0);
+  assert.ok(caseInserts.length >= 130);
+  for (const c of caseInserts) {
+    assert.ok(c.availableLanguages?.includes('lua'), `Case ${c.id} missing 'lua' in availableLanguages`);
+    assert.ok(c.starterCodeByLang?.lua?.includes('function '), `Case ${c.id} missing Lua starterCode`);
+    assert.ok(c.solutionCodeByLang?.lua?.includes('function '), `Case ${c.id} missing Lua solutionCode`);
+    assert.ok(c.fnSignatureByLang?.lua, `Case ${c.id} missing Lua fnSignature`);
+  }
+  const lessonBundle = toLessonInserts(ALL_SEED_LESSONS);
+  assert.ok(lessonBundle.lessons.length >= 52);
+  assert.ok(lessonBundle.modules.length >= 104);
+  for (const l of lessonBundle.lessons) {
+    assert.ok(l.availableLanguages?.includes('lua'), `Lesson ${l.id} missing 'lua'`);
+  }
+  for (const m of lessonBundle.modules) {
+    assert.ok(m.availableLanguages?.includes('lua'), `Module ${m.id} missing 'lua'`);
+    assert.ok(m.starterCodeByLang?.lua?.includes('function '), `Module ${m.id} missing Lua starterCode`);
+  }
+
+  // 10. Live Lua 5.4 WASM execution dry-run when wasmoon is installed in node_modules
+  try {
+    const wasmoonMod = await import('wasmoon');
+    const LuaFactory = wasmoonMod.LuaFactory;
+    const factory = new LuaFactory();
+    const engine = await factory.createEngine({ openStandardLibs: true, injectObjects: false, enableProxy: false });
+    try {
+      const harness = await engine.doString(lw.LUA_HARNESS_SCRIPT);
+      // Verify traced execution with recursion & return capture
+      const recLua = 'function fact(n)\n  if n <= 1 then return 1 end\n  return n * fact(n - 1)\nend';
+      const rawTrace = await harness.run_trace(lw.instrumentLuaReturns(recLua), recLua, 'fact', JSON.stringify({ kind: 'args', args: [4], argCount: 1 }));
+      const parsedTrace = JSON.parse(rawTrace);
+      assert.equal(parsedTrace.ok, true);
+      assert.equal(parsedTrace.result, 24);
+      const built = lw.buildLuaTraceSteps(parsedTrace.frames);
+      assert.ok(built.trace.some((s: any) => s.callStack.length >= 3), 'Lua WASM tracer must capture multi-frame recursion stack');
+      assert.ok(built.trace.some((s: any) => s.variables.some((v: any) => v.name === 'return' && v.value === '24')), 'Lua WASM tracer must capture return values');
+
+      // Dry-run sample seeded Lua reference solutions against their Basic tests
+      for (const c of caseInserts.slice(0, 15)) {
+        const sol = c.solutionCodeByLang!.lua!;
+        const fnName = lw.extractLuaEntryFnName(sol, c.fnSignatureByLang!.lua!);
+        for (const t of (c.tests || []).slice(0, 2)) {
+          const outRaw = await harness.run_single_test(sol, fnName, JSON.stringify({ kind: 'args', args: t.args || [], argCount: (t.args || []).length }));
+          const out = JSON.parse(outRaw);
+          assert.equal(out.ok, true, `Lua reference solution errored on ${c.id}/${t.name}: ${out.error}`);
+          assert.equal(lw.deepEqualLua(out.result, t.expected), true, `Lua reference mismatch on ${c.id}/${t.name}: got ${JSON.stringify(out.result)}, expected ${JSON.stringify(t.expected)}`);
+        }
+      }
+    } finally {
+      engine.global.close();
+    }
+  } catch (err: any) {
+    if (err?.code !== 'ERR_MODULE_NOT_FOUND') throw err;
+  }
 });

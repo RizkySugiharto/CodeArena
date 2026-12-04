@@ -243,7 +243,7 @@ export interface LeanCaseQueryOptions {
   search?: string;
   difficulty?: string;
   status?: string; // SOLVED | DRAFT | UNSOLVED | All
-  language?: string; // javascript | python | typescript | cpp | All
+  language?: string; // javascript | python | typescript | cpp | lua | All
   visibility?: string; // PUBLIC | PRIVATE | All
   mine?: boolean;
   sort?: string; // newest | xp | solvers | passRate | title | Most Popular | Recommended
@@ -347,7 +347,7 @@ export async function queryLeanCases(opts: LeanCaseQueryOptions): Promise<LeanCa
   }
 
   const langFilter = opts.language?.trim().toLowerCase();
-  if (langFilter && ['javascript', 'python', 'typescript', 'cpp'].includes(langFilter)) {
+  if (langFilter && ['javascript', 'python', 'typescript', 'cpp', 'lua'].includes(langFilter)) {
     conditions.push(
       sql`${schema.cases.availableLanguages} @> ${JSON.stringify([langFilter])}::jsonb`
     );
