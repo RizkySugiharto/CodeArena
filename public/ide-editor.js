@@ -388,35 +388,147 @@
         constructor(val?: number, left?: TreeNode | null, right?: TreeNode | null);
       }
 
-      /** Defines a @codearena/testkit test suite ('Basic', 'Complex', or 'Random'). */
-      declare function describe(name: string, fn: () => void): void;
-      /** Defines an individual test case inside a describe() suite. */
-      declare function it(name: string, fn: () => void): void;
-      /** Alias for it(): defines an individual test case. */
-      declare function test(name: string, fn: () => void): void;
-
-      /** Assertion builder for @codearena/testkit. */
-      declare function expect<T>(actual: T): {
-        toBe(expected: T): void;
-        toEqual(expected: unknown): void;
-        toBeTruthy(): void;
-        toBeFalsy(): void;
-        toContain(item: unknown): void;
-        toHaveLength(n: number): void;
-      };
-
-      /** Deterministic seeded random input generator for @codearena/testkit. */
-      declare const gen: {
-        int(min?: number, max?: number): number;
-        intArray(len?: number, min?: number, max?: number): number[];
-        string(len?: number): string;
-        linkedList(len?: number, min?: number, max?: number): ListNode | null;
-      };
     `;
+
+    const tkFallbackDts = `
+type SuiteName = 'Basic' | 'Complex' | 'Random';
+interface ExpectCaseSpec {
+  args: unknown[];
+  expected?: unknown;
+  paramNames?: string[];
+  inputDisplay?: string;
+  expectedDisplay?: string;
+  timeLimitMs?: number;
+  tags?: string[];
+}
+interface ArrayGenOptions { unique?: boolean; sorted?: boolean | 'asc' | 'desc'; }
+interface StringArrayGenOptions extends ArrayGenOptions { minWordLength?: number; maxWordLength?: number; charset?: string; }
+interface GraphEdgeOptions { directed?: boolean; weighted?: boolean; minWeight?: number; maxWeight?: number; allowSelfLoops?: boolean; }
+interface TestKitGen {
+  int(min: number, max: number): number;
+  float(min: number, max: number, decimals?: number): number;
+  bool(probability?: number): boolean;
+  string(minLen: number, maxLen: number, charset?: string): string;
+  word(minLen?: number, maxLen?: number): string;
+  sentence(minWords?: number, maxWords?: number): string;
+  char(charset?: string): string;
+  alphaNumeric(minLen: number, maxLen: number): string;
+  binaryString(minLen: number, maxLen: number): string;
+  choice<T>(items: readonly T[]): T;
+  shuffle<T>(items: readonly T[]): T[];
+  array<T>(itemFactory: (index: number) => T, minLen: number, maxLen: number, options?: ArrayGenOptions): T[];
+  intArray(minLen: number, maxLen: number, minVal?: number, maxVal?: number, options?: ArrayGenOptions): number[];
+  uniqueInts(count: number, minVal: number, maxVal: number, options?: { sorted?: boolean | 'asc' | 'desc' }): number[];
+  stringArray(minLen: number, maxLen: number, options?: StringArrayGenOptions): string[];
+  matrix<T>(rows: number, cols: number, itemFactory: (r: number, c: number) => T): T[][];
+  record<T extends Record<string, () => unknown>>(shape: T): { [K in keyof T]: ReturnType<T[K]> };
+  tuple<T extends Array<() => unknown>>(...factories: T): { [K in keyof T]: T[K] extends () => infer R ? R : never };
+  nullable<T>(itemFactory: () => T, nullProbability?: number): T | null;
+  sortedPair(min: number, max: number): [number, number];
+  graphEdges(nodeCount: number, edgeCount: number, options?: GraphEdgeOptions): number[][];
+  random(): number;
+}
+interface TestKitAssert {
+  ok(condition: unknown, message?: string): void;
+  strictEqual?<T>(actual: unknown, expected: T, message?: string): void;
+  deepStrictEqual?<T>(actual: unknown, expected: T, message?: string): void;
+  notStrictEqual?(actual: unknown, expected: unknown, message?: string): void;
+  throws?(fn: () => unknown, message?: string): void;
+  fail?(message?: string): never;
+}
+declare function describe(suite: SuiteName, fn: () => void): void;
+declare function it(name: string, fn: () => void): void;
+declare function test(name: string, fn: () => void): void;
+declare function repeat(count: number, fn: (index: number) => void): void;
+declare function expectCase(spec: ExpectCaseSpec): void;
+declare const gen: TestKitGen;
+declare const assert: TestKitAssert;
+`;
+
+    const tkModulesFallbackDts = `
+declare module '@code-arena/testkit' {
+  export type { SuiteName, ExpectCaseSpec, ArrayGenOptions, StringArrayGenOptions, GraphEdgeOptions, TestKitGen, TestKitAssert };
+  export { describe, it, test, repeat, expectCase, gen, assert };
+  const _default: { describe: typeof describe; it: typeof it; test: typeof test; repeat: typeof repeat; expectCase: typeof expectCase; gen: typeof gen; assert: typeof assert };
+  export default _default;
+}
+declare module '@codearena/testkit' { export * from '@code-arena/testkit'; import _d from '@code-arena/testkit'; export default _d; }
+declare module 'assert' {
+  export function ok(value: unknown, message?: string): void;
+  export function strictEqual<T>(actual: unknown, expected: T, message?: string): void;
+  export function notStrictEqual(actual: unknown, expected: unknown, message?: string): void;
+  export function deepStrictEqual<T>(actual: unknown, expected: T, message?: string): void;
+  export function notDeepStrictEqual(actual: unknown, expected: unknown, message?: string): void;
+  export function throws(fn: () => unknown, message?: string | RegExp): void;
+  export function fail(message?: string): never;
+  const _assert: { (v: unknown, msg?: string): void; ok: typeof ok; strictEqual: typeof strictEqual; notStrictEqual: typeof notStrictEqual; deepStrictEqual: typeof deepStrictEqual; throws: typeof throws; fail: typeof fail };
+  export default _assert;
+}
+declare module 'node:assert' { export * from 'assert'; import _d from 'assert'; export default _d; }
+declare module 'node:assert/strict' { export * from 'assert'; import _d from 'assert'; export default _d; }
+declare module 'util' {
+  export function isDeepStrictEqual(val1: unknown, val2: unknown): boolean;
+  export function format(format?: unknown, ...param: unknown[]): string;
+  const _util: { isDeepStrictEqual: typeof isDeepStrictEqual; format: typeof format };
+  export default _util;
+}
+declare module 'node:util' { export * from 'util'; import _d from 'util'; export default _d; }
+declare module 'path' {
+  export const sep: string;
+  export const delimiter: string;
+  export function join(...paths: string[]): string;
+  export function resolve(...paths: string[]): string;
+  export function normalize(path: string): string;
+  export function basename(path: string, suffix?: string): string;
+  export function dirname(path: string): string;
+  export function extname(path: string): string;
+  export function isAbsolute(path: string): boolean;
+  export function parse(path: string): { root: string; dir: string; base: string; ext: string; name: string };
+  const _path: { sep: string; delimiter: string; join: typeof join; resolve: typeof resolve; normalize: typeof normalize; basename: typeof basename; dirname: typeof dirname; extname: typeof extname; isAbsolute: typeof isAbsolute; parse: typeof parse };
+  export default _path;
+}
+declare module 'node:path' { export * from 'path'; import _d from 'path'; export default _d; }
+declare module 'node:path/posix' { export * from 'path'; import _d from 'path'; export default _d; }
+declare module 'url' {
+  export const URL: typeof globalThis.URL;
+  export const URLSearchParams: typeof globalThis.URLSearchParams;
+  const _url: { URL: typeof URL; URLSearchParams: typeof URLSearchParams };
+  export default _url;
+}
+declare module 'node:url' { export * from 'url'; import _d from 'url'; export default _d; }
+declare module 'buffer' {
+  export interface SafeBuffer { readonly length: number; readonly [i: number]: number; toString(enc?: 'utf8' | 'utf-8' | 'hex' | 'base64'): string; slice(start?: number, end?: number): SafeBuffer; equals(other: SafeBuffer): boolean; }
+  export interface SafeBufferConstructor { from(v: string | ArrayLike<number>, enc?: 'utf8' | 'utf-8' | 'hex' | 'base64'): SafeBuffer; alloc(size: number, fill?: number): SafeBuffer; concat(list: SafeBuffer[]): SafeBuffer; byteLength(v: string, enc?: 'utf8' | 'utf-8' | 'hex' | 'base64'): number; isBuffer(o: unknown): o is SafeBuffer; }
+  export const Buffer: SafeBufferConstructor;
+  const _buffer: { Buffer: SafeBufferConstructor };
+  export default _buffer;
+}
+declare module 'node:buffer' { export * from 'buffer'; import _d from 'buffer'; export default _d; }
+declare module 'crypto' {
+  export function randomUUID(): string;
+  export function randomInt(max: number): number;
+  export function randomInt(min: number, max: number): number;
+  export function createHash(algorithm: string): { update(data: string): { digest(encoding?: 'hex' | 'base64'): string } };
+  const _crypto: { randomUUID: typeof randomUUID; randomInt: typeof randomInt; createHash: typeof createHash };
+  export default _crypto;
+}
+declare module 'node:crypto' { export * from 'crypto'; import _d from 'crypto'; export default _d; }
+`;
+
+    const activeTestKitDts =
+      (typeof window !== 'undefined' && window.CodeArenaTestKit && window.CodeArenaTestKit.TESTKIT_DTS) ||
+      tkFallbackDts;
+    const activeTestKitModulesDts =
+      (typeof window !== 'undefined' && window.CodeArenaTestKit && window.CodeArenaTestKit.TESTKIT_MODULES_DTS) ||
+      tkModulesFallbackDts;
 
     try {
       monaco.languages.typescript.typescriptDefaults.addExtraLib(codeArenaExtraLib, 'ts:codearena-globals.d.ts');
       monaco.languages.typescript.javascriptDefaults.addExtraLib(codeArenaExtraLib, 'ts:codearena-globals.d.ts');
+      monaco.languages.typescript.typescriptDefaults.addExtraLib(activeTestKitDts, 'ts:codearena-testkit-globals.d.ts');
+      monaco.languages.typescript.javascriptDefaults.addExtraLib(activeTestKitDts, 'ts:codearena-testkit-globals.d.ts');
+      monaco.languages.typescript.typescriptDefaults.addExtraLib(activeTestKitModulesDts, 'file:///node_modules/@code-arena/testkit/index.d.ts');
+      monaco.languages.typescript.javascriptDefaults.addExtraLib(activeTestKitModulesDts, 'file:///node_modules/@code-arena/testkit/index.d.ts');
     } catch {}
     applyTsJsCompilerOptions(monaco);
 
@@ -1517,16 +1629,29 @@
     });
   }
 
+  function computeMinimapEnabled({ minimapAttr, readOnly, compact, minHeight, paneWidth }) {
+    if (minimapAttr === 'off') return false;
+    if (minimapAttr === 'on') return true;
+    const width = Number(paneWidth) || (typeof window !== 'undefined' ? window.innerWidth : 1024);
+    if (width < 620) return false;
+    if (state.prefs.minimap === 'off') return false;
+    if (state.prefs.minimap === 'on') return true;
+    return !readOnly && !compact && minHeight >= 280 && width >= 760;
+  }
+
   function applyPrefsToAllInstances() {
     savePrefs(state.prefs);
     if (state.monaco) applyTsJsCompilerOptions(state.monaco);
     for (const inst of state.instances.values()) {
       if (!inst.editor || inst.model?.isDisposed()) continue;
-      const showMinimap = state.prefs.minimap === 'on'
-        ? true
-        : state.prefs.minimap === 'off'
-        ? false
-        : (!inst.readOnly && inst.minHeight >= 260 && window.innerWidth >= 768);
+      const paneWidth = inst.wrapper ? inst.wrapper.getBoundingClientRect().width : window.innerWidth;
+      const showMinimap = computeMinimapEnabled({
+        minimapAttr: inst.minimapAttr,
+        readOnly: inst.readOnly,
+        compact: inst.compact,
+        minHeight: inst.minHeight,
+        paneWidth,
+      });
       inst.editor.updateOptions({
         tabSize: state.prefs.tabSize,
         wordWrap: state.prefs.wordWrap,
@@ -1937,11 +2062,16 @@
     const model = monaco.editor.createModel(initialCode, lang, uri);
     model.updateOptions({ tabSize: state.prefs.tabSize, insertSpaces: true });
 
-    const showMinimap = state.prefs.minimap === 'on'
-      ? true
-      : state.prefs.minimap === 'off'
-      ? false
-      : (!readOnly && minHeight >= 260 && window.innerWidth >= 768);
+    const minimapAttr = el.dataset.caMinimap || '';
+    const initialPaneWidth = wrapper.getBoundingClientRect().width || (el.parentElement ? el.parentElement.getBoundingClientRect().width : 0) || window.innerWidth;
+    if (initialPaneWidth > 0 && initialPaneWidth < 560) wrapper.classList.add('ca-ide-narrow');
+    const showMinimap = computeMinimapEnabled({
+      minimapAttr,
+      readOnly,
+      compact,
+      minHeight,
+      paneWidth: initialPaneWidth,
+    });
 
     const editor = monaco.editor.create(editorHost, {
       model,
@@ -2018,6 +2148,8 @@
       settingsEl,
       fileName,
       readOnly,
+      compact,
+      minimapAttr,
       minHeight,
       problemsOpen: Boolean(saved?.problemsOpen),
       outlineOpen: Boolean(saved?.outlineOpen),
@@ -2031,6 +2163,26 @@
       lastSymbols: [],
     };
     state.instances.set(id, entry);
+
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver((entries) => {
+        const rect = entries[0] && entries[0].contentRect;
+        if (!rect || !rect.width) return;
+        wrapper.classList.toggle('ca-ide-narrow', rect.width < 560);
+        const wantMm = computeMinimapEnabled({
+          minimapAttr,
+          readOnly,
+          compact,
+          minHeight,
+          paneWidth: rect.width,
+        });
+        try {
+          editor.updateOptions({ minimap: { enabled: wantMm } });
+        } catch {}
+      });
+      ro.observe(wrapper);
+      disposables.push({ dispose: () => ro.disconnect() });
+    }
 
     // Sync Monaco edits -> hidden textarea -> CodeArena's existing oninput handlers
     if (!readOnly && entry.textarea) {

@@ -53,7 +53,7 @@ function formatRelativeTime(d: Date | string | null | undefined): string | undef
   return `${diffDays} days ago`;
 }
 
-function toCaseDto(
+export function toCaseDto(
   item: typeof schema.cases.$inferSelect,
   userDraftsForCase: Array<typeof schema.caseDrafts.$inferSelect> = [],
   includePrivateInviteMeta = true

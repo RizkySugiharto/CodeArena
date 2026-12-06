@@ -49,7 +49,7 @@ const upsertLessonSchema = z.object({
   modules: z.array(moduleInputSchema).min(1),
 });
 
-function formatLessonDto(
+export function formatLessonDto(
   l: typeof schema.lessons.$inferSelect,
   mods: Array<typeof schema.lessonModules.$inferSelect>,
   progressMap: Map<string, typeof schema.lessonProgress.$inferSelect>

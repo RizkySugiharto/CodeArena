@@ -88,7 +88,7 @@ function safeLoadVendor(url) {
 }
 
 // Tier 1: Local node_modules bundle (/vendor/*) -> Tier 2: Allowlisted jsDelivr CDN fallback
-// Load lightweight Acorn + @codearena/testkit upfront; lazy-load TypeScript (~9MB) only when needed.
+// Load lightweight Acorn + @code-arena/testkit upfront; lazy-load TypeScript (~9MB) only when needed.
 acornLoaded =
   (safeLoadVendor('/vendor/acorn.js') && typeof self.acorn !== 'undefined') ||
   (safeLoadVendor('https://cdn.jsdelivr.net/npm/acorn@8.15.0/dist/acorn.js') &&
@@ -803,21 +803,63 @@ function instrumentJsFallback(codeStr) {
     throw new SyntaxError('Expected a named function declaration (e.g. function removeTail(head) { ... }).');
   }
   const fnName = fnMatch[1];
-  const scopeVars = new Set(
+  const paramVars = new Set(
     fnMatch[2]
       .split(',')
       .map((p) => p.trim().split('=')[0].trim())
       .filter((p) => /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(p))
   );
-  const varRe = /\b(?:let|const|var)\s+([a-zA-Z_$][a-zA-Z0-9_$]*)/g;
-  let vm;
-  while ((vm = varRe.exec(codeStr)) !== null) scopeVars.add(vm[1]);
-  const captureExpr = makeLocalsCaptureExpr(scopeVars);
+
+  const extractLineDecls = (lineText) => {
+    const lexical = [];
+    const hoisted = [];
+    const re = /\b(let|const|var)\s+([a-zA-Z_$][a-zA-Z0-9_$]*|\{[^}]+\}|\[[^\]]+\])/g;
+    let m;
+    while ((m = re.exec(lineText)) !== null) {
+      const kind = m[1];
+      const target = m[2];
+      const names = /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(target)
+        ? [target]
+        : (target.match(/[a-zA-Z_$][a-zA-Z0-9_$]*/g) || []);
+      for (const n of names) {
+        if (kind === 'var') hoisted.push(n);
+        else lexical.push(n);
+      }
+    }
+    return { lexical, hoisted };
+  };
+
+  const buildCaptureFromStack = (stack) => {
+    const map = new Map();
+    for (let idx = 0; idx < stack.length; idx++) {
+      const kind = idx === stack.length - 1 ? 'local' : 'outer';
+      for (const name of stack[idx]) {
+        map.set(name, kind);
+      }
+    }
+    return makeScopedLocalsCaptureExpr(map);
+  };
+
+  const stripStringsAndComments = (lineText) =>
+    lineText
+      .replace(/\/\/.*$/, '')
+      .replace(/(["'`])(?:\\.|(?!\1).)*\1/g, '');
+
+  const countBraces = (lineText) => {
+    const cleaned = stripStringsAndComments(lineText);
+    return {
+      cleaned,
+      opens: (cleaned.match(/\{/g) || []).length,
+      closes: (cleaned.match(/\}/g) || []).length,
+    };
+  };
 
   const lines = codeStr.split('\n');
   const out = [];
   let inFn = false;
   let braceDepth = 0;
+  let scopeStack = [];
+  let braceIsBlockStack = [];
 
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i];
@@ -826,15 +868,17 @@ function instrumentJsFallback(codeStr) {
 
     if (!inFn && trimmed.startsWith('function ') && trimmed.includes('{')) {
       inFn = true;
-      braceDepth = (raw.match(/\{/g) || []).length - (raw.match(/\}/g) || []).length;
+      const { opens, closes } = countBraces(raw);
+      braceDepth = Math.max(1, opens - closes);
+      scopeStack = [new Set(paramVars)];
+      braceIsBlockStack = [true];
       out.push(raw);
-      out.push(`__ca_enter(${JSON.stringify(fnName)}, ${lineNum}, ${captureExpr}); try {`);
+      out.push(`__ca_enter(${JSON.stringify(fnName)}, ${lineNum}, ${buildCaptureFromStack(scopeStack)}); try {`);
       continue;
     }
 
     if (inFn) {
-      const opens = (raw.match(/\{/g) || []).length;
-      const closes = (raw.match(/\}/g) || []).length;
+      const { cleaned, opens, closes } = countBraces(raw);
       const nextDepth = braceDepth + opens - closes;
 
       if (nextDepth <= 0 && trimmed === '}') {
@@ -842,8 +886,38 @@ function instrumentJsFallback(codeStr) {
         out.push(raw);
         inFn = false;
         braceDepth = 0;
+        scopeStack = [];
+        braceIsBlockStack = [];
         continue;
       }
+
+      const leadingClose = trimmed.startsWith('}');
+      if (leadingClose) {
+        for (let c = 0; c < closes && braceIsBlockStack.length > 1; c++) {
+          const wasBlock = braceIsBlockStack.pop();
+          if (wasBlock && scopeStack.length > 1) scopeStack.pop();
+        }
+      }
+
+      const { lexical, hoisted } = extractLineDecls(raw);
+      if (scopeStack.length > 0) {
+        for (const h of hoisted) scopeStack[0].add(h);
+      }
+
+      const netOpens = leadingClose ? opens : Math.max(0, opens - closes);
+      const isObjLitOpen = /(?:[=:,]|\breturn)\s*\{\s*$/.test(cleaned.trim());
+      for (let o = 0; o < netOpens; o++) {
+        const isLexBlock = !isObjLitOpen;
+        braceIsBlockStack.push(isLexBlock);
+        if (isLexBlock) scopeStack.push(new Set());
+      }
+
+      if (scopeStack.length > 0) {
+        const topScope = scopeStack[scopeStack.length - 1];
+        for (const v of lexical) topScope.add(v);
+      }
+
+      const captureExpr = buildCaptureFromStack(scopeStack);
 
       const retMatch = trimmed.match(/^return(?:\s+([\s\S]+?))?;?$/);
       if (retMatch) {
@@ -863,6 +937,14 @@ function instrumentJsFallback(codeStr) {
           out.push(`${raw} __ca_step(${lineNum}, 1, ${JSON.stringify(fnName)}, ${captureExpr});`);
         } else {
           out.push(raw);
+        }
+      }
+
+      if (!leadingClose && closes > opens) {
+        const netCloses = closes - opens;
+        for (let c = 0; c < netCloses && braceIsBlockStack.length > 1; c++) {
+          const wasBlock = braceIsBlockStack.pop();
+          if (wasBlock && scopeStack.length > 1) scopeStack.pop();
         }
       }
       braceDepth = nextDepth;
@@ -3139,7 +3221,7 @@ self.onmessage = async function (e) {
     try {
       ensureTypeScriptLoaded();
       if (!testkitLoaded || !self.CodeArenaTestKit) {
-        throw new Error('@codearena/testkit failed to load inside Worker.');
+        throw new Error('@code-arena/testkit failed to load inside Worker.');
       }
       const validation = self.CodeArenaTestKit.validateTestGenerator(testGeneratorCode || '', {
         fnSignature: fnSignature || '',

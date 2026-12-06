@@ -890,6 +890,8 @@
       lessonLangDropdownOpen: false,
       partyChatDraft: '',
       caseCommunitySolutions: [],
+      caseReferenceByLang: {},
+      caseSolutionsLocked: false,
       studioCaseTestSuiteFilter: 'All',
       studioCaseVerified: false,
       studioCaseVerifyReport: null,
@@ -6344,31 +6346,53 @@
     function renderCaseResults() {
       const res = state.lastSubmissionResult;
       const c = getActiveCase();
+      if (!c) {
+        return `
+          <div class="min-h-[1024px] relative flex flex-col z-10">
+            ${renderAuthHeader('cases')}
+            <main class="flex-1 flex flex-col items-center justify-center px-page-margin py-section">
+              <div class="w-full max-w-md rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-xl text-center flex flex-col items-center gap-gutter-md">
+                <span class="material-symbols-outlined text-4xl text-crimson-leak" aria-hidden="true">error_outline</span>
+                <h1 class="font-headline text-headline-md">Results Unavailable</h1>
+                <p class="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">${escapeHtml((state.pageLoadError && state.pageLoadError.message) || 'Could not load case results.')}</p>
+                <button type="button" onclick="navigate('cases')" class="px-gutter-md py-gutter-xs rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-sm">Back to Cases</button>
+              </div>
+            </main>
+          </div>
+        `;
+      }
       const user = db.session.user;
       const xpAwarded = res ? res.xpAwarded : 0;
+      const activeLang = getCaseActiveLanguage(c);
+      const refCode = (state.caseReferenceByLang && state.caseReferenceByLang[activeLang]) || c.solutionCode || '';
 
-      const communitySolutions = [
-        {
-          id: 'sol_ref',
-          author: c.creator || '@budi_dev',
-          rank: 'Author Reference',
-          approach: 'O(n) in-place pointer unlink · 0 leaks',
-          runtime: '0.09ms',
-          steps: 6,
-          votes: 142,
-          code: c.solutionCode
-        },
-        {
-          id: 'sol_comm_1',
-          author: '@kaito_sys',
-          rank: 'Chief Detective',
-          approach: 'Guard clause + clean null termination',
-          runtime: '0.11ms',
-          steps: 6,
-          votes: 89,
-          code: c.solutionCode
+      const communitySolutions = [];
+      if (!state.caseSolutionsLocked) {
+        if (refCode) {
+          communitySolutions.push({
+            id: 'sol_ref',
+            author: c.creator || '@creator',
+            rank: 'Author Reference',
+            approach: `Official reference solution (${activeLang})`,
+            runtime: 'Reference',
+            steps: '-',
+            code: refCode,
+          });
         }
-      ];
+        if (Array.isArray(state.caseCommunitySolutions)) {
+          for (const s of state.caseCommunitySolutions) {
+            communitySolutions.push({
+              id: s.id,
+              author: s.author || '@solver',
+              rank: `Accepted (${s.language || activeLang})`,
+              approach: 'Verified community accepted submission',
+              runtime: s.runtime || '0.10ms',
+              steps: s.steps ?? '-',
+              code: s.code || '',
+            });
+          }
+        }
+      }
 
       return `
         <div class="min-h-[1024px] relative flex flex-col z-10">
@@ -6418,6 +6442,15 @@
 
             <section class="rounded-md bg-light-surface-container dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline p-gutter-lg flex flex-col gap-gutter-md">
               <h2 class="font-headline text-headline-md">Unlocked Community &amp; Reference Solutions</h2>
+              ${state.caseSolutionsLocked ? `
+                <div class="p-gutter-md rounded bg-light-surface-container-low dark:bg-dark-surface-container-low border border-amber-ai/40 font-mono text-xs text-amber-ai">
+                  Solve this case first to unlock official reference and community solutions.
+                </div>
+              ` : communitySolutions.length === 0 ? `
+                <div class="p-gutter-md rounded bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline font-mono text-xs text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  No community solutions recorded yet.
+                </div>
+              ` : `
               <div class="grid grid-cols-1 md:grid-cols-2 gap-gutter-md">
                 ${communitySolutions.map((s, sIdx) => `
                   <article class="rounded bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline p-gutter-md flex flex-col gap-gutter-sm">
@@ -6433,6 +6466,7 @@
                   </article>
                 `).join('')}
               </div>
+              `}
             </section>
           </main>
         </div>
@@ -7497,9 +7531,9 @@
                 return `
                   <div class="p-gutter-md bg-light-surface dark:bg-dark-surface">
                     ${state.studioCaseCodeTab === 'starter' ? `
-                      <textarea id="studio-case-code-editor" data-ca-ide="true" data-ca-lang="${curL}" data-ca-min-height="240" rows="8" spellcheck="false" wrap="off" oninput="if(!state.studioCaseDraft.starterCodeByLang) state.studioCaseDraft.starterCodeByLang={}; state.studioCaseDraft.starterCodeByLang['${curL}']=this.value; if('${curL}'===getCaseAvailableLanguages(state.studioCaseDraft)[0]) state.studioCaseDraft.starterCode=this.value; state.studioCaseVerified=false;" class="w-full rounded p-gutter-md bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline font-mono text-mono-sm leading-relaxed text-light-on-surface dark:text-dark-on-surface whitespace-pre overflow-x-auto">${escapeHtml(curStarter)}</textarea>
+                      <textarea id="studio-case-code-editor" data-ca-ide="true" data-ca-lang="${curL}" data-ca-min-height="240" data-ca-minimap="off" rows="8" spellcheck="false" wrap="off" oninput="if(!state.studioCaseDraft.starterCodeByLang) state.studioCaseDraft.starterCodeByLang={}; state.studioCaseDraft.starterCodeByLang['${curL}']=this.value; if('${curL}'===getCaseAvailableLanguages(state.studioCaseDraft)[0]) state.studioCaseDraft.starterCode=this.value; state.studioCaseVerified=false;" class="w-full rounded p-gutter-md bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline font-mono text-mono-sm leading-relaxed text-light-on-surface dark:text-dark-on-surface whitespace-pre overflow-x-auto">${escapeHtml(curStarter)}</textarea>
                     ` : `
-                      <textarea id="studio-case-code-editor" data-ca-ide="true" data-ca-lang="${curL}" data-ca-min-height="240" rows="8" spellcheck="false" wrap="off" oninput="if(!state.studioCaseDraft.solutionCodeByLang) state.studioCaseDraft.solutionCodeByLang={}; state.studioCaseDraft.solutionCodeByLang['${curL}']=this.value; if('${curL}'===getCaseAvailableLanguages(state.studioCaseDraft)[0]) state.studioCaseDraft.solutionCode=this.value; state.studioCaseVerified=false;" class="w-full rounded p-gutter-md bg-light-surface-container-low dark:bg-dark-surface-container-low border border-emerald-heap/40 font-mono text-mono-sm leading-relaxed text-emerald-heap whitespace-pre overflow-x-auto">${escapeHtml(curSolution)}</textarea>
+                      <textarea id="studio-case-code-editor" data-ca-ide="true" data-ca-lang="${curL}" data-ca-min-height="240" data-ca-minimap="off" rows="8" spellcheck="false" wrap="off" oninput="if(!state.studioCaseDraft.solutionCodeByLang) state.studioCaseDraft.solutionCodeByLang={}; state.studioCaseDraft.solutionCodeByLang['${curL}']=this.value; if('${curL}'===getCaseAvailableLanguages(state.studioCaseDraft)[0]) state.studioCaseDraft.solutionCode=this.value; state.studioCaseVerified=false;" class="w-full rounded p-gutter-md bg-light-surface-container-low dark:bg-dark-surface-container-low border border-emerald-heap/40 font-mono text-mono-sm leading-relaxed text-emerald-heap whitespace-pre overflow-x-auto">${escapeHtml(curSolution)}</textarea>
                     `}
                   </div>
                 `;
@@ -7512,7 +7546,7 @@
                 <div class="flex flex-col gap-0.5">
                   <div class="flex items-center gap-2">
                     <span class="font-mono text-mono-sm text-cyan-stack">04</span>
-                    <h2 class="font-title text-title-md">Universal Test Suite Generator (<code class="font-mono text-cyan-stack">@codearena/testkit</code>)</h2>
+                    <h2 class="font-title text-title-md">Universal Test Suite Generator (<code class="font-mono text-cyan-stack">@code-arena/testkit</code>)</h2>
                   </div>
                   <p class="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
                     Write TypeScript/JS generator code defining <strong>Basic</strong>, <strong>Complex</strong>, and <strong>Random</strong> suites. CodeArena typechecks your suite, enforces per-suite performance budgets, runs your Reference Solution, and auto-generates typed test displays for JS, TS, Python &amp; C++.
@@ -7638,7 +7672,9 @@
                       id="studio-test-generator-editor"
                       data-ca-ide="true"
                       data-ca-lang="typescript"
-                      data-ca-min-height="320"
+                      data-ca-filename="test-suite.generator.ts"
+                      data-ca-min-height="340"
+                      data-ca-minimap="off"
                       data-ca-hide-gutter="studio-test-generator-gutter"
                       rows="${Math.max(16, Math.min(32, genLinesCount + 2))}"
                       spellcheck="false"
@@ -9708,7 +9744,7 @@
                     <div class="pt-gutter-md border-t border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2">
                       <div class="flex items-center justify-between font-mono text-[11px]">
                         <span class="text-cyan-stack uppercase">Test Suites &amp; Max Performance Budgets</span>
-                        <span class="text-light-on-surface-variant dark:text-dark-on-surface-variant">${c.testGeneratorCode ? 'Dynamic @codearena/testkit' : 'Standard Suite'}</span>
+                        <span class="text-light-on-surface-variant dark:text-dark-on-surface-variant">${c.testGeneratorCode ? 'Dynamic @code-arena/testkit' : 'Standard Suite'}</span>
                       </div>
                       <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 font-mono text-[12px]">
                         <div class="rounded px-3 py-2 bg-emerald-heap/5 border border-emerald-heap/30 flex items-center justify-between">

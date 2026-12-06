@@ -232,7 +232,7 @@ test('CodeArenaRandomTests generates deterministic schema-driven random tests wi
   }
 });
 
-test('@codearena/testkit enforces TypeScript types, AST structure (Basic/Complex/Random), security, arity, and TLE', () => {
+test('@code-arena/testkit enforces TypeScript types, AST structure (Basic/Complex/Random), security, arity, and TLE', () => {
   // 1. Missing Random suite must fail
   const missingRandom = validateTestGenerator(
     `
@@ -311,7 +311,7 @@ test('@codearena/testkit enforces TypeScript types, AST structure (Basic/Complex
   assert.notEqual(validRes.compiledTests[2].expected, undefined);
 });
 
-test('all 130 seeded cases pass strict @codearena/testkit TypeScript + AST validation and 100% Reference Solution dry-run', () => {
+test('all 130 seeded cases pass strict @code-arena/testkit TypeScript + AST validation and 100% Reference Solution dry-run', () => {
   assert.equal(ALL_SEED_CASES.length, 130);
   for (const c of ALL_SEED_CASES) {
     const genCode = buildSeedTestGeneratorCode(c);
@@ -573,9 +573,10 @@ test('Visualizer worker preserves outer scope variables inside nested blocks eve
     },
   });
 
-  assert.equal(posted.length, 1);
-  assert.equal(posted[0].ok, true, `Worker trace failed: ${String(posted[0].error || '')}`);
-  const trace = posted[0].trace as Array<{
+  const resultMsgs = posted.filter((m) => m.type !== 'run-phase');
+  assert.equal(resultMsgs.length, 1);
+  assert.equal(resultMsgs[0].ok, true, `Worker trace failed: ${String(resultMsgs[0].error || '')}`);
+  const trace = resultMsgs[0].trace as Array<{
     line: number;
     variables: Array<{ name: string; scope?: string; value: string }>;
   }>;
@@ -817,7 +818,7 @@ test('C++17 instrumenter, STL/pointer marshaling, trace builder & Lesson Player 
   assert.equal(iVar?.prevValue, '0');
   assert.equal(built.trace[0].isLeaked, false);
   assert.equal(built.trace[1].isLeaked, true);
-  assert.deepEqual(built.trace[1].leakedAddresses, ['0x20']);
+  assert.deepEqual(Array.from(built.trace[1].leakedAddresses as string[]), ['0x20']);
 
   // 5. Lesson Player uses renderHeapSvg (not broken renderHeapGraph) and has playback controls
   const appSrc = readFileSync(join(process.cwd(), 'public/app.js'), 'utf8');
@@ -1014,7 +1015,7 @@ test('Lua 5.4 WASM worker: local-only /vendor/wasmoon.* serving, return/tail-cal
   const strComp = LE.getCompletions('string.', 7, 'lua');
   assert.ok(strComp.items.some((it: any) => it.label === 'sub'), 'Lua string. completions must include sub');
   const hover = LE.getHoverInfo('pairs(t)', 1, 2, 'pairs', 'lua');
-  assert.ok(hover && hover.contents, 'Lua hover must resolve stdlib builtins');
+  assert.ok(Array.isArray(hover) && hover.length > 0 && hover.join('\n').includes('pairs'), 'Lua hover must resolve stdlib builtins');
 
   // 8. Frontend CODEARENA_TIMEOUTS.lua & UI wiring
   const bridgeSrc = readFileSync(join(process.cwd(), 'public/api-bridge.js'), 'utf8');
@@ -1077,4 +1078,203 @@ test('Lua 5.4 WASM worker: local-only /vendor/wasmoon.* serving, return/tail-cal
   } catch (err: any) {
     if (err?.code !== 'ERR_MODULE_NOT_FOUND') throw err;
   }
+});
+
+
+test('Page-Scoped BFF single-call architecture covers case-results and all MPA views', () => {
+  const pagesSrc = readFileSync(join(process.cwd(), 'src', 'routes', 'pages.ts'), 'utf-8');
+  const apiClientSrc = readFileSync(join(process.cwd(), 'public', 'assets', 'api.js'), 'utf-8');
+  const bridgeSrc = readFileSync(join(process.cwd(), 'public', 'api-bridge.js'), 'utf-8');
+
+  for (const route of [
+    "pagesRoutes.get('/case-results'",
+    "pagesRoutes.get('/case-overview'",
+    "pagesRoutes.get('/arena'",
+    "pagesRoutes.get('/lesson'",
+    "pagesRoutes.get('/studio-case'",
+    "pagesRoutes.get('/studio-lesson'",
+    "pagesRoutes.get('/invite'",
+  ]) {
+    assert.ok(pagesSrc.includes(route), `Missing BFF route ${route} in src/routes/pages.ts`);
+  }
+
+  // Verify server-side solution gating on /api/v1/pages/case-results
+  assert.ok(pagesSrc.includes('solutionsLocked: !canViewSolutions'));
+  assert.ok(pagesSrc.includes('caseDto.solutionCode = \'\''));
+
+  // Verify client API methods & bridge single-call boot wiring
+  for (const fnName of [
+    'getPageCaseResults',
+    'getPageCaseOverview',
+    'getPageArena',
+    'getPageLesson',
+    'getPageStudioCase',
+    'getPageStudioLesson',
+    'getPageInvite',
+  ]) {
+    assert.ok(apiClientSrc.includes(fnName), `Missing ${fnName} in public/assets/api.js`);
+    assert.ok(bridgeSrc.includes(`API.${fnName}(`), `Missing API.${fnName}() call in public/api-bridge.js`);
+  }
+});
+
+test('Published @code-arena/testkit npm dependency is configured without workspace/packages directory', async () => {
+  const rootPkg = JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf-8'));
+  assert.ok(rootPkg.dependencies?.['@code-arena/testkit'], 'package.json must include @code-arena/testkit dependency');
+  assert.equal(rootPkg.workspaces, undefined, 'package.json should not declare workspaces');
+  assert.equal(existsSync(join(process.cwd(), 'packages')), false, 'packages/ directory should be removed');
+
+  const pnpmWs = readFileSync(join(process.cwd(), 'pnpm-workspace.yaml'), 'utf-8');
+  assert.ok(!pnpmWs.includes('packages/*'), 'pnpm-workspace.yaml should not list packages/*');
+
+  // Execute live runtime check when @code-arena/testkit is installed in node_modules
+  try {
+    const tkPkg: any = await import('@code-arena/testkit');
+    const { describe, it, expectCase, repeat, gen, dryRunCase, formatDryRunReport } = tkPkg;
+
+    function twoSumSorted(nums: number[], target: number): [number, number] {
+      let l = 0, r = nums.length - 1;
+      while (l < r) {
+        const sum = nums[l] + nums[r];
+        if (sum === target) return [l, r];
+        if (sum < target) l++;
+        else r--;
+      }
+      return [-1, -1];
+    }
+
+    const fnReport = dryRunCase({
+      fnSignature: 'twoSumSorted(nums: number[], target: number): [number, number]',
+      referenceSolution: twoSumSorted,
+      seed: 'unit-test-seed',
+      suite: () => {
+        describe('Basic', () => {
+          it('pair at start', () => expectCase({ args: [[2, 7, 11, 15], 9], expected: [0, 1] }));
+        });
+        describe('Complex', () => {
+          it('no pair', () => expectCase({ args: [[1, 2, 3], 99], expected: [-1, -1] }));
+        });
+        describe('Random', () => {
+          repeat(4, (i: number) => {
+            const nums = gen.intArray(4, 10, -20, 20, { sorted: 'asc', unique: true });
+            it(`rand #${i + 1}`, () => expectCase({ args: [nums, nums[0] + nums[nums.length - 1]] }));
+          });
+        });
+      },
+    });
+
+    assert.equal(fnReport.ok, true);
+    assert.equal(fnReport.totalTests, 6);
+    assert.equal(fnReport.passed, 6);
+    assert.equal(fnReport.failed, 0);
+    const textReport = formatDryRunReport(fnReport);
+    assert.ok(textReport.includes('PASSED'));
+    assert.ok(textReport.includes('Basic'));
+
+    const strReport = dryRunCase({
+      fnSignature: 'add(a: number, b: number): number',
+      referenceSolution: 'function add(a, b) { return a + b; }',
+      code: `
+        describe('Basic', () => { it('adds', () => expectCase({ args: [2, 3], expected: 5 })); });
+        describe('Complex', () => { it('zeros', () => expectCase({ args: [0, 0], expected: 0 })); });
+        describe('Random', () => { repeat(3, (i) => it('r' + i, () => expectCase({ args: [gen.int(-5, 5), gen.int(-5, 5)] }))); });
+      `,
+    });
+    assert.equal(strReport.ok, true);
+    assert.equal(strReport.totalTests, 5);
+  } catch (err: any) {
+    if (err?.code !== 'ERR_MODULE_NOT_FOUND') throw err;
+  }
+});
+
+test('TestKit validator allows @code-arena/testkit & safe pure built-in imports and blocks host/IO built-ins', async () => {
+  const { validateTestGenerator, executeTestGenerator } = await import('../src/lib/testkit.js');
+
+  const validWithImports = `
+    import { describe, it, expectCase, repeat, gen } from '@code-arena/testkit';
+    import assert from 'node:assert/strict';
+    import { join } from 'node:path';
+    import { Buffer } from 'node:buffer';
+    import { randomInt } from 'node:crypto';
+
+    describe('Basic', () => {
+      it('joins path & encodes buffer', () => {
+        assert.strictEqual(join('/a', 'b'), '/a/b');
+        const hex = Buffer.from('ok', 'utf8').toString('hex');
+        assert.strictEqual(hex, '6f6b');
+        expectCase({ args: [2, 3], expected: 5 });
+      });
+    });
+    describe('Complex', () => {
+      it('handles negative', () => {
+        expectCase({ args: [-5, 5], expected: 0 });
+      });
+    });
+    describe('Random', () => {
+      repeat(3, (i) => {
+        const a = randomInt(1, 10);
+        const b = gen.int(-5, 5);
+        it(\`rand #\${i + 1}\`, () => expectCase({ args: [a, b], expected: a + b }));
+      });
+    });
+  `;
+
+  const okRes = validateTestGenerator(validWithImports, {
+    fnSignature: 'add(a: number, b: number): number',
+    seed: 'safe-builtins-seed',
+  });
+  assert.equal(okRes.ok, true, `Expected valid imports to pass, got: ${JSON.stringify(okRes.diagnostics)}`);
+  assert.equal(okRes.generatedTests.length, 5);
+
+  const execRes = executeTestGenerator(validWithImports, {
+    fnSignature: 'add(a: number, b: number): number',
+    seed: 'safe-builtins-seed',
+  });
+  assert.equal(execRes.counts.total, 5);
+
+  // Dangerous host/IO built-ins must remain strictly blocked
+  for (const blockedMod of ['node:fs', 'fs', 'child_process', 'node:child_process', 'node:os', 'node:vm', 'lodash']) {
+    const evilCode = `
+      import x from '${blockedMod}';
+      describe('Basic', () => { it('a', () => expectCase({ args: [1], expected: 1 })); });
+      describe('Complex', () => { it('b', () => expectCase({ args: [2], expected: 2 })); });
+      describe('Random', () => { it('c', () => expectCase({ args: [3], expected: 3 })); });
+    `;
+    const blockedRes = validateTestGenerator(evilCode, { fnSignature: 'id(n: number): number' });
+    assert.equal(blockedRes.ok, false, `Expected import '${blockedMod}' to be rejected`);
+    assert.ok(
+      blockedRes.diagnostics.some((d) => d.code === 'SEC_MODULE'),
+      `Expected SEC_MODULE diagnostic for '${blockedMod}'`
+    );
+  }
+});
+
+test('Docs syntax highlighting, Installation tabs, Monaco @code-arena/testkit declarations, and vertical editor layout', () => {
+  const docsSrc = readFileSync(join(process.cwd(), 'public', 'docs.js'), 'utf-8');
+  const ideSrc = readFileSync(join(process.cwd(), 'public', 'ide-editor.js'), 'utf-8');
+  const cssSrc = readFileSync(join(process.cwd(), 'public', 'assets', 'styles.css'), 'utf-8');
+
+  // Docs VS Code highlighter & Installation tabs
+  assert.ok(docsSrc.includes('function highlightDocsCode('));
+  assert.ok(docsSrc.includes("id: 'testkit-install'"));
+  assert.ok(docsSrc.includes('npm install --save-dev @code-arena/testkit'));
+  assert.ok(docsSrc.includes('pnpm add -D @code-arena/testkit'));
+  assert.ok(docsSrc.includes('yarn add -D @code-arena/testkit'));
+  assert.ok(docsSrc.includes('bun add -d @code-arena/testkit'));
+  assert.ok(docsSrc.includes('ca-code-ln'), 'Multi-line docs code blocks should support line numbers');
+
+  // Vertical editor stacking in docs playground
+  assert.ok(docsSrc.includes('id="docs-pg-generator"') && docsSrc.includes('data-ca-minimap="off"'));
+  assert.ok(docsSrc.includes('id="docs-pg-solution"') && docsSrc.includes('data-ca-min-height="240"'));
+  assert.ok(!docsSrc.includes('lg:col-span-7 flex flex-col gap-1'), 'Playground editors should be stacked vertically');
+
+  // Monaco @code-arena/testkit + safe built-ins & ResizeObserver narrow-pane guard
+  assert.ok(ideSrc.includes("file:///node_modules/@code-arena/testkit/index.d.ts"));
+  assert.ok(ideSrc.includes("declare module '@code-arena/testkit'"));
+  assert.ok(ideSrc.includes("declare module 'node:assert/strict'"));
+  assert.ok(ideSrc.includes('ca-ide-narrow'));
+  assert.ok(ideSrc.includes('computeMinimapEnabled'));
+
+  // Global IDE chrome single-line CSS & VS Code Dark+/Light+ tokens
+  assert.ok(cssSrc.includes('.ca-tok-keyword'));
+  assert.ok(cssSrc.includes('.ca-ide-shell.ca-ide-narrow'));
 });

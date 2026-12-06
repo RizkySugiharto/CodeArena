@@ -40,7 +40,7 @@ This document is the authoritative operating manual for AI coding agents and eng
 │   │   ├── queries.ts           # SQL queries: tab-filtered cases, tabCounts, checkPrivateCaseAccess
 │   │   ├── http.ts              # Pagination, ETag caching, response helpers
 │   │   ├── pointerPatcher.ts    # Crime Scene surgical pointer patching logic
-│   │   └── testkit.ts           # @codearena/testkit server-side helpers
+│   │   └── testkit.ts           # @code-arena/testkit server-side helpers
 │   ├── middleware/
 │   │   ├── auth.ts              # Session extraction & requireAuth guard
 │   │   └── security.ts          # Rate limiters, CSRF, security headers

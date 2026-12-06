@@ -2027,7 +2027,224 @@
           throw err;
         }
 
+      } else if (CURRENT_PAGE === 'case-results') {
+        state.privateCaseGate = null;
+        const id = URL_PARAMS.get('id') || URL_PARAMS.get('case');
+        try {
+          const res = await API.getPageCaseResults(id);
+          applySessionBundle(res.session);
+          if (res.case) {
+            db.cases = [res.case];
+            state.activeCaseId = res.case.id;
+          }
+          if (res.latestSubmission) {
+            state.lastSubmissionResult = res.latestSubmission;
+          } else {
+            try {
+              const cachedSub = sessionStorage.getItem('ca_last_submission');
+              if (cachedSub) state.lastSubmissionResult = JSON.parse(cachedSub);
+            } catch {}
+          }
+          state.caseCommunitySolutions = Array.isArray(res.solutions) ? res.solutions : [];
+          state.caseReferenceByLang = res.referenceByLang || {};
+          state.caseSolutionsLocked = Boolean(res.solutionsLocked);
+        } catch (err) {
+          if (err && err.status === 401) {
+            const nextUrl = `${window.location.pathname}${window.location.search}`;
+            goTo(`/login?next=${encodeURIComponent(nextUrl)}`);
+            return;
+          }
+          if (err && err.status === 403) {
+            if (err.payload && err.payload.session) applySessionBundle(err.payload.session);
+            state.privateCaseGate = err.payload || { code: 'PRIVATE_FORBIDDEN', error: err.message };
+          } else {
+            throw err;
+          }
+        }
+
+      } else if (CURRENT_PAGE === 'case-overview') {
+        state.privateCaseGate = null;
+        const id = URL_PARAMS.get('id') || URL_PARAMS.get('case');
+        try {
+          const res = await API.getPageCaseOverview(id);
+          applySessionBundle(res.session);
+          if (res.case) {
+            db.cases = [res.case];
+            state.activeCaseId = res.case.id;
+          }
+        } catch (err) {
+          if (err && err.status === 401) {
+            const nextUrl = `${window.location.pathname}${window.location.search}`;
+            goTo(`/login?next=${encodeURIComponent(nextUrl)}`);
+            return;
+          }
+          if (err && err.status === 403) {
+            if (err.payload && err.payload.session) applySessionBundle(err.payload.session);
+            state.privateCaseGate = err.payload || { code: 'PRIVATE_FORBIDDEN', error: err.message };
+          } else {
+            throw err;
+          }
+        }
+
+      } else if (CURRENT_PAGE === 'arena') {
+        const caseId = URL_PARAMS.get('case') || URL_PARAMS.get('id');
+        const mode = URL_PARAMS.get('mode') === 'party' ? 'party' : 'solo';
+        const partyCode = mode === 'party' ? URL_PARAMS.get('code') : null;
+        const langParam = URL_PARAMS.get('lang');
+        state.arenaMode = mode;
+        state.privateCaseGate = null;
+
+        try {
+          const res = await API.getPageArena({ case: caseId, code: partyCode });
+          applySessionBundle(res.session);
+          const item = res.case || null;
+          if (item) {
+            if (langParam && Array.isArray(item.availableLanguages) && item.availableLanguages.includes(langParam)) {
+              item.activeLanguage = langParam;
+              const langDraft = item.draftsByLang && item.draftsByLang[langParam];
+              item.draftCode = (langDraft && langDraft.draftCode) || (item.starterCodeByLang && item.starterCodeByLang[langParam]) || item.starterCode;
+              item.starterCode = (item.starterCodeByLang && item.starterCodeByLang[langParam]) || item.starterCode;
+              item.solutionCode = (item.solutionCodeByLang && item.solutionCodeByLang[langParam]) || item.solutionCode;
+              item.fnSignature = (item.fnSignatureByLang && item.fnSignatureByLang[langParam]) || item.fnSignature;
+            }
+            db.cases = [item];
+            state.activeCaseId = item.id;
+          }
+          if (res.latestSubmission) {
+            state.lastSubmissionResult = res.latestSubmission;
+          }
+          if (res.party) {
+            db.party = { ...db.party, ...res.party };
+            let remainingSec = (res.party.timerMinutes || 20) * 60;
+            if (res.party.endsAt) {
+              remainingSec = Math.max(0, Math.floor((new Date(res.party.endsAt).getTime() - Date.now()) / 1000));
+            }
+            startPartyMatchCountdown(Math.max(1, Math.ceil(remainingSec / 60)));
+            state.partyMatchRemainingSec = remainingSec;
+          }
+          const active = !state.privateCaseGate ? getActiveCase() : null;
+          if (active) {
+            ensureIdeHistory(active);
+            state.vizSelectedTestId = active.tests && active.tests[0] ? active.tests[0].id : 'custom';
+            await refreshArenaWorkerTrace('run');
+          }
+        } catch (err) {
+          if (err && err.status === 401) {
+            const nextUrl = `${window.location.pathname}${window.location.search}`;
+            goTo(`/login?next=${encodeURIComponent(nextUrl)}`);
+            return;
+          }
+          if (err && err.status === 403) {
+            if (err.payload && err.payload.session) applySessionBundle(err.payload.session);
+            state.privateCaseGate = err.payload || { code: 'PRIVATE_FORBIDDEN', error: err.message };
+          } else {
+            throw err;
+          }
+        }
+
+      } else if (CURRENT_PAGE === 'lesson-overview' || CURRENT_PAGE === 'lesson-display') {
+        const lessonId = URL_PARAMS.get('id') || URL_PARAMS.get('lesson');
+        const modId = URL_PARAMS.get('module');
+        const res = await API.getPageLesson(lessonId);
+        applySessionBundle(res.session);
+        if (res.lesson) {
+          db.lessons = [res.lesson];
+          state.activeLessonId = res.lesson.id;
+        }
+        const lesson = getActiveLesson();
+        if (lesson) {
+          const prog = getLessonProgress(lesson);
+          if (modId) state.activeModuleId = modId;
+          else if (prog.resumeModule) state.activeModuleId = prog.resumeModule.id;
+          const mod = getActiveModule();
+          if (mod) {
+            ensureLessonModuleFields(mod);
+            state.lessonPatched = evaluateLessonModuleCode(mod, mod.code);
+            if (CURRENT_PAGE === 'lesson-display' && typeof window.runLessonSimulation === 'function') {
+              await window.runLessonSimulation({ silent: true, startAtFirstStep: true });
+            }
+          }
+        }
+
+      } else if (CURRENT_PAGE === 'studio-case-editor') {
+        const editMatch = window.location.pathname.match(/^\/studio\/cases\/([^/]+)\/edit$/);
+        const editId = (editMatch && decodeURIComponent(editMatch[1])) || URL_PARAMS.get('id');
+        try {
+          const res = await API.getPageStudioCase(editId);
+          applySessionBundle(res.session);
+          if (res.case) {
+            db.cases = [res.case];
+            if (typeof window.openStudioEditCaseForm === 'function') window.openStudioEditCaseForm(res.case.id);
+          } else if (typeof window.openStudioNewCaseForm === 'function') {
+            window.openStudioNewCaseForm();
+          }
+          state.studioSubPage = 'case-form';
+        } catch (err) {
+          if (err && err.status === 401) {
+            goTo('/login');
+            return;
+          }
+          throw err;
+        }
+
+      } else if (CURRENT_PAGE === 'studio-lesson-editor') {
+        const editMatch = window.location.pathname.match(/^\/studio\/lessons\/([^/]+)\/edit$/);
+        const editId = (editMatch && decodeURIComponent(editMatch[1])) || URL_PARAMS.get('id');
+        try {
+          const res = await API.getPageStudioLesson(editId);
+          applySessionBundle(res.session);
+          if (res.lesson) {
+            db.lessons = [res.lesson];
+            if (typeof window.openStudioEditLessonForm === 'function') window.openStudioEditLessonForm(res.lesson.id);
+          } else if (typeof window.openStudioNewLessonForm === 'function') {
+            window.openStudioNewLessonForm();
+          }
+          state.studioSubPage = 'lesson-form';
+        } catch (err) {
+          if (err && err.status === 401) {
+            goTo('/login');
+            return;
+          }
+          throw err;
+        }
+
+      } else if (CURRENT_PAGE === 'invite-gate') {
+        const codeParam = (URL_PARAMS.get('code') || '').trim().toUpperCase();
+        state.inviteGateCode = codeParam;
+        const res = await API.getPageInvite(codeParam);
+        applySessionBundle(res.session);
+        state.inviteGateState = res.invite || { status: 'IDLE', preview: null, error: '' };
+
+      } else if (CURRENT_PAGE === 'party-results') {
+        const requestedCode = URL_PARAMS.get('code');
+        try {
+          if (requestedCode) {
+            const res = await API.getPagePartyResults(requestedCode);
+            applySessionBundle(res.session);
+            if (res.party) db.party = { ...db.party, ...res.party };
+            if (res.activeCase) {
+              db.cases = [res.activeCase];
+              state.activeCaseId = res.activeCase.id;
+            }
+          } else {
+            const res = await API.getPagePartyHub();
+            applySessionBundle(res.session);
+            if (res.party) db.party = { ...db.party, ...res.party };
+          }
+          try {
+            const cachedPartyRes = sessionStorage.getItem('ca_last_party_result');
+            if (cachedPartyRes) state.lastPartyMatchResult = JSON.parse(cachedPartyRes);
+          } catch {}
+        } catch (err) {
+          if (err && err.status === 401) {
+            goTo('/login');
+            return;
+          }
+          throw err;
+        }
+
       } else {
+        // Lightweight single-call session bootstrap for /login and fallback routes
         const isSignedIn = await loadSessionFromApi();
         if (isSignedIn && CURRENT_PAGE === 'auth') {
           const rawNext = URL_PARAMS.get('next');
@@ -2038,207 +2255,6 @@
         if (!isSignedIn && PROTECTED_ROUTES.includes(CURRENT_PAGE)) {
           goTo('/login');
           return;
-        }
-
-        if (CURRENT_PAGE === 'invite-gate') {
-          const codeParam = (URL_PARAMS.get('code') || '').trim().toUpperCase();
-          state.inviteGateCode = codeParam;
-          if (codeParam) {
-            await window.previewInviteCodeAction(codeParam);
-          } else {
-            state.inviteGateState = { status: 'IDLE', preview: null, error: '' };
-          }
-        } else if (CURRENT_PAGE === 'case-overview' || CURRENT_PAGE === 'case-results') {
-          state.privateCaseGate = null;
-          const id = URL_PARAMS.get('id') || URL_PARAMS.get('case');
-          if (id) {
-            try {
-              const { case: item } = await API.getCase(id);
-              if (item) {
-                const idx = db.cases.findIndex((c) => c.id === item.id);
-                if (idx >= 0) db.cases[idx] = item;
-                else db.cases.unshift(item);
-                state.activeCaseId = item.id;
-              }
-            } catch (err) {
-              if (err && err.status === 401) {
-                const nextUrl = `${window.location.pathname}${window.location.search}`;
-                goTo(`/login?next=${encodeURIComponent(nextUrl)}`);
-                return;
-              }
-              if (err && err.status === 403) {
-                state.privateCaseGate = err.payload || { code: 'PRIVATE_FORBIDDEN', error: err.message };
-              } else {
-                throw err;
-              }
-            }
-          } else {
-            const res = await API.listCasesPage({ limit: 1, offset: 0 });
-            if (Array.isArray(res.cases) && res.cases[0]) {
-              db.cases = res.cases;
-              state.activeCaseId = res.cases[0].id;
-            }
-          }
-          if (CURRENT_PAGE === 'case-results') {
-            try {
-              const cachedSub = sessionStorage.getItem('ca_last_submission');
-              if (cachedSub) state.lastSubmissionResult = JSON.parse(cachedSub);
-            } catch {}
-            if (state.activeCaseId && isSignedIn) {
-              API.getCaseSolutions(state.activeCaseId)
-                .then((solRes) => {
-                  if (Array.isArray(solRes.solutions)) {
-                    state.caseCommunitySolutions = solRes.solutions;
-                    renderApp();
-                  }
-                })
-                .catch(() => {});
-            }
-          }
-        } else if (CURRENT_PAGE === 'arena') {
-          const caseId = URL_PARAMS.get('case') || (db.cases[0] && db.cases[0].id);
-          const mode = URL_PARAMS.get('mode') === 'party' ? 'party' : 'solo';
-          const partyCode = URL_PARAMS.get('code');
-          const langParam = URL_PARAMS.get('lang');
-          state.arenaMode = mode;
-
-          state.privateCaseGate = null;
-          if (caseId) {
-            let item = null;
-            try {
-              const res = await API.getCase(caseId);
-              item = res && res.case ? res.case : null;
-            } catch (err) {
-              if (err && err.status === 401) {
-                const nextUrl = `${window.location.pathname}${window.location.search}`;
-                goTo(`/login?next=${encodeURIComponent(nextUrl)}`);
-                return;
-              }
-              if (err && err.status === 403) {
-                state.privateCaseGate = err.payload || { code: 'PRIVATE_FORBIDDEN', error: err.message };
-              } else {
-                throw err;
-              }
-            }
-            if (item) {
-              if (langParam && Array.isArray(item.availableLanguages) && item.availableLanguages.includes(langParam)) {
-                item.activeLanguage = langParam;
-                const langDraft = item.draftsByLang && item.draftsByLang[langParam];
-                item.draftCode = (langDraft && langDraft.draftCode) || (item.starterCodeByLang && item.starterCodeByLang[langParam]) || item.starterCode;
-                item.starterCode = (item.starterCodeByLang && item.starterCodeByLang[langParam]) || item.starterCode;
-                item.solutionCode = (item.solutionCodeByLang && item.solutionCodeByLang[langParam]) || item.solutionCode;
-                item.fnSignature = (item.fnSignatureByLang && item.fnSignatureByLang[langParam]) || item.fnSignature;
-              }
-              const idx = db.cases.findIndex((c) => c.id === item.id);
-              if (idx >= 0) db.cases[idx] = item;
-              else db.cases.unshift(item);
-              state.activeCaseId = item.id;
-            }
-          }
-          if (mode === 'party' && partyCode) {
-            const { party } = await API.getParty(partyCode).catch(() => ({ party: null }));
-            if (party) {
-              db.party = { ...db.party, ...party };
-              let remainingSec = (party.timerMinutes || 20) * 60;
-              if (party.endsAt) {
-                remainingSec = Math.max(0, Math.floor((new Date(party.endsAt).getTime() - Date.now()) / 1000));
-              }
-              startPartyMatchCountdown(Math.max(1, Math.ceil(remainingSec / 60)));
-              state.partyMatchRemainingSec = remainingSec;
-            }
-          }
-          const active = !state.privateCaseGate ? getActiveCase() : null;
-          if (active) {
-            ensureIdeHistory(active);
-            state.vizSelectedTestId = active.tests && active.tests[0] ? active.tests[0].id : 'custom';
-            await refreshArenaWorkerTrace('run');
-          }
-        } else if (CURRENT_PAGE === 'lesson-overview' || CURRENT_PAGE === 'lesson-display') {
-          const lessonId = URL_PARAMS.get('id') || URL_PARAMS.get('lesson');
-          const modId = URL_PARAMS.get('module');
-          if (lessonId) {
-            const { lesson } = await API.getLesson(lessonId);
-            if (lesson) {
-              const idx = db.lessons.findIndex((l) => l.id === lesson.id);
-              if (idx >= 0) db.lessons[idx] = lesson;
-              else db.lessons.unshift(lesson);
-              state.activeLessonId = lesson.id;
-            }
-          } else {
-            const res = await API.listLessonsPage({ limit: 1, offset: 0 });
-            if (res.lessons && res.lessons[0]) {
-              const { lesson } = await API.getLesson(res.lessons[0].id);
-              if (lesson) {
-                db.lessons = [lesson];
-                state.activeLessonId = lesson.id;
-              }
-            }
-          }
-          const lesson = getActiveLesson();
-          if (lesson) {
-            const prog = getLessonProgress(lesson);
-            if (modId) state.activeModuleId = modId;
-            else if (prog.resumeModule) state.activeModuleId = prog.resumeModule.id;
-            const mod = getActiveModule();
-            if (mod) {
-              ensureLessonModuleFields(mod);
-              state.lessonPatched = evaluateLessonModuleCode(mod, mod.code);
-              if (CURRENT_PAGE === 'lesson-display' && typeof window.runLessonSimulation === 'function') {
-                await window.runLessonSimulation({ silent: true, startAtFirstStep: true });
-              }
-            }
-          }
-        } else if (CURRENT_PAGE === 'studio-case-editor') {
-          const editMatch = window.location.pathname.match(/^\/studio\/cases\/([^/]+)\/edit$/);
-          const editId = (editMatch && decodeURIComponent(editMatch[1])) || URL_PARAMS.get('id');
-          if (editId) {
-            const { case: item } = await API.getCase(editId);
-            if (item) {
-              const idx = db.cases.findIndex((c) => c.id === item.id);
-              if (idx >= 0) db.cases[idx] = item;
-              else db.cases.unshift(item);
-            }
-            if (typeof window.openStudioEditCaseForm === 'function') window.openStudioEditCaseForm(editId);
-          } else if (typeof window.openStudioNewCaseForm === 'function') {
-            window.openStudioNewCaseForm();
-          }
-          state.studioSubPage = 'case-form';
-        } else if (CURRENT_PAGE === 'studio-lesson-editor') {
-          const editMatch = window.location.pathname.match(/^\/studio\/lessons\/([^/]+)\/edit$/);
-          const editId = (editMatch && decodeURIComponent(editMatch[1])) || URL_PARAMS.get('id');
-          if (editId) {
-            const { lesson } = await API.getLesson(editId);
-            if (lesson) {
-              const idx = db.lessons.findIndex((l) => l.id === lesson.id);
-              if (idx >= 0) db.lessons[idx] = lesson;
-              else db.lessons.unshift(lesson);
-            }
-            if (typeof window.openStudioEditLessonForm === 'function') window.openStudioEditLessonForm(editId);
-          } else if (typeof window.openStudioNewLessonForm === 'function') {
-            window.openStudioNewLessonForm();
-          }
-          state.studioSubPage = 'lesson-form';
-        } else if (CURRENT_PAGE === 'party-results') {
-          const requestedCode = URL_PARAMS.get('code');
-          if (requestedCode) {
-            const res = await API.getPagePartyResults(requestedCode).catch(() => null);
-            if (res && res.party) {
-              db.party = { ...db.party, ...res.party };
-              if (res.activeCase) {
-                const idx = db.cases.findIndex((c) => c.id === res.activeCase.id);
-                if (idx >= 0) db.cases[idx] = { ...db.cases[idx], ...res.activeCase };
-                else db.cases.unshift(res.activeCase);
-                state.activeCaseId = res.activeCase.id;
-              }
-            }
-          } else {
-            const { party } = await API.getLatestParty().catch(() => ({ party: null }));
-            if (party) db.party = { ...db.party, ...party };
-          }
-          try {
-            const cachedPartyRes = sessionStorage.getItem('ca_last_party_result');
-            if (cachedPartyRes) state.lastPartyMatchResult = JSON.parse(cachedPartyRes);
-          } catch {}
         }
       }
     } catch (err) {

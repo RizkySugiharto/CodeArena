@@ -2560,7 +2560,7 @@
   }
 
   function formatHover(signature, doc, lang) {
-    const fence = lang === 'cpp' ? 'cpp' : lang === 'python' ? 'python' : 'typescript';
+    const fence = lang === 'cpp' ? 'cpp' : lang === 'python' ? 'python' : lang === 'lua' ? 'lua' : 'typescript';
     const parts = [`\`\`\`${fence}\n${signature}\n\`\`\``];
     if (doc) parts.push(doc);
     return parts;

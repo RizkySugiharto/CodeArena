@@ -787,7 +787,7 @@ export function buildSeedTestGeneratorCode(c: CaseSeedInput): string {
   const complexBody = finalComplex.map((t) => serializeTestCaseBlock(t)).join('\n\n');
   const randomBody = CUSTOM_RANDOM_SUITES[c.id] || buildGenericRandomSuite(c);
 
-  return `// @codearena/testkit — Universal Test Suite for ${c.title}
+  return `// @code-arena/testkit — Universal Test Suite for ${c.title}
 // Signature: ${c.tsSig}
 
 describe('Basic', () => {

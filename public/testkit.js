@@ -1,5 +1,5 @@
 // ============================================================================
-// @codearena/testkit — Production-Grade Isomorphic Test Suite Generator,
+// @code-arena/testkit — Production-Grade Isomorphic Test Suite Generator,
 // TypeScript Typechecker, Acorn AST Structure Validator & Display Formatter
 // Works identically in Browser, Web Worker, and Node.js.
 // ============================================================================
@@ -64,10 +64,10 @@
   const FORBIDDEN_PROPERTIES = new Set(['__proto__', 'constructor', 'prototype']);
 
   // --------------------------------------------------------------------------
-  // 1. Ambient TypeScript Declarations (@codearena/testkit + Safe ES Sandbox)
+  // 1. Ambient TypeScript Declarations (@code-arena/testkit + Safe ES Sandbox)
   // --------------------------------------------------------------------------
   const TESTKIT_DTS = `
-// @codearena/testkit v1.0 — Public Creator API Declarations
+// @code-arena/testkit v1.0 — Public Creator API Declarations
 type SuiteName = 'Basic' | 'Complex' | 'Random';
 
 interface ExpectCaseSpec {
@@ -176,6 +176,226 @@ declare function expectCase(spec: ExpectCaseSpec): void;
 declare const gen: TestKitGen;
 /** Assertion helper for verifying invariants inside test generators. */
 declare const assert: TestKitAssert;
+`.trim();
+
+  // Curated allowlist of safe, pure modules permitted in CodeArena test generators
+  // (both bare names and node: prefix). Host/IO built-ins (fs, child_process, net,
+  // http, os, vm, worker_threads, module, process) and external packages stay blocked.
+  const ALLOWED_IMPORT_MODULES = new Set([
+    '@code-arena/testkit',
+    '@codearena/testkit',
+    'assert',
+    'node:assert',
+    'node:assert/strict',
+    'util',
+    'node:util',
+    'path',
+    'node:path',
+    'node:path/posix',
+    'url',
+    'node:url',
+    'buffer',
+    'node:buffer',
+    'crypto',
+    'node:crypto',
+  ]);
+
+  const TESTKIT_MODULES_DTS = `
+declare module '@code-arena/testkit' {
+  export type {
+    SuiteName,
+    ExpectCaseSpec,
+    ArrayGenOptions,
+    StringArrayGenOptions,
+    GraphEdgeOptions,
+    TestKitGen,
+    TestKitAssert,
+  };
+  export { describe, it, test, repeat, expectCase, gen, assert };
+  const _default: {
+    describe: typeof describe;
+    it: typeof it;
+    test: typeof test;
+    repeat: typeof repeat;
+    expectCase: typeof expectCase;
+    gen: typeof gen;
+    assert: typeof assert;
+  };
+  export default _default;
+}
+
+declare module '@codearena/testkit' {
+  export * from '@code-arena/testkit';
+  import _aliasDefault from '@code-arena/testkit';
+  export default _aliasDefault;
+}
+
+declare module 'assert' {
+  export function ok(value: unknown, message?: string): void;
+  export function strictEqual<T>(actual: unknown, expected: T, message?: string): void;
+  export function notStrictEqual(actual: unknown, expected: unknown, message?: string): void;
+  export function deepStrictEqual<T>(actual: unknown, expected: T, message?: string): void;
+  export function notDeepStrictEqual(actual: unknown, expected: unknown, message?: string): void;
+  export function equal(actual: unknown, expected: unknown, message?: string): void;
+  export function deepEqual(actual: unknown, expected: unknown, message?: string): void;
+  export function throws(fn: () => unknown, message?: string | RegExp): void;
+  export function doesNotThrow(fn: () => unknown, message?: string): void;
+  export function fail(message?: string): never;
+  const _assert: {
+    (value: unknown, message?: string): void;
+    ok: typeof ok;
+    strictEqual: typeof strictEqual;
+    notStrictEqual: typeof notStrictEqual;
+    deepStrictEqual: typeof deepStrictEqual;
+    notDeepStrictEqual: typeof notDeepStrictEqual;
+    equal: typeof equal;
+    deepEqual: typeof deepEqual;
+    throws: typeof throws;
+    doesNotThrow: typeof doesNotThrow;
+    fail: typeof fail;
+  };
+  export default _assert;
+}
+declare module 'node:assert' {
+  export * from 'assert';
+  import _default from 'assert';
+  export default _default;
+}
+declare module 'node:assert/strict' {
+  export * from 'assert';
+  import _default from 'assert';
+  export default _default;
+}
+
+declare module 'util' {
+  export function isDeepStrictEqual(val1: unknown, val2: unknown): boolean;
+  export function format(format?: unknown, ...param: unknown[]): string;
+  const _util: {
+    isDeepStrictEqual: typeof isDeepStrictEqual;
+    format: typeof format;
+  };
+  export default _util;
+}
+declare module 'node:util' {
+  export * from 'util';
+  import _default from 'util';
+  export default _default;
+}
+
+declare module 'path' {
+  export const sep: string;
+  export const delimiter: string;
+  export function join(...paths: string[]): string;
+  export function resolve(...paths: string[]): string;
+  export function normalize(path: string): string;
+  export function basename(path: string, suffix?: string): string;
+  export function dirname(path: string): string;
+  export function extname(path: string): string;
+  export function isAbsolute(path: string): boolean;
+  export function parse(path: string): { root: string; dir: string; base: string; ext: string; name: string };
+  const _path: {
+    sep: string;
+    delimiter: string;
+    join: typeof join;
+    resolve: typeof resolve;
+    normalize: typeof normalize;
+    basename: typeof basename;
+    dirname: typeof dirname;
+    extname: typeof extname;
+    isAbsolute: typeof isAbsolute;
+    parse: typeof parse;
+  };
+  export default _path;
+}
+declare module 'node:path' {
+  export * from 'path';
+  import _default from 'path';
+  export default _default;
+}
+declare module 'node:path/posix' {
+  export * from 'path';
+  import _default from 'path';
+  export default _default;
+}
+
+declare module 'url' {
+  export class URL {
+    constructor(input: string, base?: string);
+    href: string;
+    origin: string;
+    protocol: string;
+    host: string;
+    hostname: string;
+    port: string;
+    pathname: string;
+    search: string;
+    hash: string;
+    readonly searchParams: URLSearchParams;
+    toString(): string;
+  }
+  export class URLSearchParams {
+    constructor(init?: string | Record<string, string> | Array<[string, string]>);
+    append(name: string, value: string): void;
+    delete(name: string): void;
+    get(name: string): string | null;
+    getAll(name: string): string[];
+    has(name: string): boolean;
+    set(name: string, value: string): void;
+    toString(): string;
+  }
+  const _url: { URL: typeof URL; URLSearchParams: typeof URLSearchParams };
+  export default _url;
+}
+declare module 'node:url' {
+  export * from 'url';
+  import _default from 'url';
+  export default _default;
+}
+
+declare module 'buffer' {
+  export interface SafeBuffer {
+    readonly length: number;
+    readonly [index: number]: number;
+    toString(encoding?: 'utf8' | 'utf-8' | 'hex' | 'base64'): string;
+    slice(start?: number, end?: number): SafeBuffer;
+    equals(other: SafeBuffer): boolean;
+  }
+  export interface SafeBufferConstructor {
+    from(value: string | ArrayLike<number>, encoding?: 'utf8' | 'utf-8' | 'hex' | 'base64'): SafeBuffer;
+    alloc(size: number, fill?: number): SafeBuffer;
+    concat(list: SafeBuffer[]): SafeBuffer;
+    byteLength(value: string, encoding?: 'utf8' | 'utf-8' | 'hex' | 'base64'): number;
+    isBuffer(obj: unknown): obj is SafeBuffer;
+  }
+  export const Buffer: SafeBufferConstructor;
+  const _buffer: { Buffer: SafeBufferConstructor };
+  export default _buffer;
+}
+declare module 'node:buffer' {
+  export * from 'buffer';
+  import _default from 'buffer';
+  export default _default;
+}
+
+declare module 'crypto' {
+  export function randomUUID(): string;
+  export function randomInt(max: number): number;
+  export function randomInt(min: number, max: number): number;
+  export function createHash(algorithm: string): {
+    update(data: string): { digest(encoding?: 'hex' | 'base64'): string };
+  };
+  const _crypto: {
+    randomUUID: typeof randomUUID;
+    randomInt: typeof randomInt;
+    createHash: typeof createHash;
+  };
+  export default _crypto;
+}
+declare module 'node:crypto' {
+  export * from 'crypto';
+  import _default from 'crypto';
+  export default _default;
+}
 `.trim();
 
   // Compact safe ES2022 standard library subset for ultra-fast noLib TypeScript semantic checking
@@ -947,17 +1167,21 @@ declare const undefined: undefined;
     const USER_FILE = 'test-suite.ts';
     const LIB_FILE = 'safe-es.d.ts';
     const DTS_FILE = 'testkit.d.ts';
+    const FULL_DTS = `${TESTKIT_DTS}\n\n${TESTKIT_MODULES_DTS}`;
 
     if (cachedTsRef !== tsLib) {
       cachedTsRef = tsLib;
       cachedLibSourceFile = tsLib.createSourceFile(LIB_FILE, SAFE_ES_LIB_DTS, tsLib.ScriptTarget.ES2022, true);
-      cachedDtsSourceFile = tsLib.createSourceFile(DTS_FILE, TESTKIT_DTS, tsLib.ScriptTarget.ES2022, true);
+      cachedDtsSourceFile = tsLib.createSourceFile(DTS_FILE, FULL_DTS, tsLib.ScriptTarget.ES2022, true);
     }
 
     const userSourceFile = tsLib.createSourceFile(USER_FILE, code, tsLib.ScriptTarget.ES2022, true);
     const compilerOptions = {
       target: tsLib.ScriptTarget.ES2022,
-      module: tsLib.ModuleKind.None,
+      module: tsLib.ModuleKind.ESNext,
+      moduleResolution: tsLib.ModuleResolutionKind ? tsLib.ModuleResolutionKind.NodeJs : 2,
+      esModuleInterop: true,
+      allowSyntheticDefaultImports: true,
       strict: false,
       noImplicitAny: false,
       strictNullChecks: false,
@@ -983,7 +1207,7 @@ declare const undefined: undefined;
       getCurrentDirectory: () => '',
       getNewLine: () => '\n',
       fileExists: (f) => f === USER_FILE || f === LIB_FILE || f === DTS_FILE,
-      readFile: (f) => (f === USER_FILE ? code : f === LIB_FILE ? SAFE_ES_LIB_DTS : f === DTS_FILE ? TESTKIT_DTS : undefined),
+      readFile: (f) => (f === USER_FILE ? code : f === LIB_FILE ? SAFE_ES_LIB_DTS : f === DTS_FILE ? FULL_DTS : undefined),
       directoryExists: () => true,
       getDirectories: () => [],
     };
@@ -1075,17 +1299,44 @@ declare const undefined: undefined;
       return found;
     };
 
+    const allowedImportedBindings = new Set();
     const visit = (node) => {
-      if (
-        tsLib.isImportDeclaration(node) ||
-        tsLib.isExportDeclaration(node) ||
-        tsLib.isExportAssignment(node)
-      ) {
+      if (tsLib.isImportDeclaration(node)) {
+        const spec = node.moduleSpecifier && tsLib.isStringLiteral(node.moduleSpecifier)
+          ? node.moduleSpecifier.text.trim()
+          : '';
+        if (!ALLOWED_IMPORT_MODULES.has(spec)) {
+          const { line, column } = getPos(node);
+          diagnostics.push({
+            severity: 'error',
+            code: 'SEC_MODULE',
+            message: `Importing '${spec || 'unknown'}' is blocked for security. Allowed modules: @code-arena/testkit and safe built-ins (assert, util, path, url, buffer, crypto).`,
+            line,
+            column,
+            source: 'security',
+          });
+        } else if (node.importClause) {
+          if (node.importClause.name) allowedImportedBindings.add(node.importClause.name.text);
+          const nb = node.importClause.namedBindings;
+          if (nb) {
+            if (tsLib.isNamespaceImport(nb) && nb.name) {
+              allowedImportedBindings.add(nb.name.text);
+            } else if (tsLib.isNamedImports(nb) && nb.elements) {
+              for (const el of nb.elements) {
+                if (el.name) allowedImportedBindings.add(el.name.text);
+              }
+            }
+          }
+        }
+        return;
+      }
+
+      if (tsLib.isExportDeclaration(node) || tsLib.isExportAssignment(node)) {
         const { line, column } = getPos(node);
         diagnostics.push({
           severity: 'error',
           code: 'SEC_MODULE',
-          message: 'import/export statements are not allowed; describe, it, repeat, expectCase, and gen are injected globally.',
+          message: 'export statements are not allowed inside test suite generators.',
           line,
           column,
           source: 'security',
@@ -1104,7 +1355,7 @@ declare const undefined: undefined;
         });
       }
 
-      if (tsLib.isIdentifier(node) && FORBIDDEN_IDENTIFIERS.has(node.text)) {
+      if (tsLib.isIdentifier(node) && FORBIDDEN_IDENTIFIERS.has(node.text) && !allowedImportedBindings.has(node.text)) {
         const parent = node.parent;
         const isPropName =
           parent &&
@@ -1332,7 +1583,7 @@ declare const undefined: undefined;
     try {
       ast = acornLib.parse(jsCode, {
         ecmaVersion: 2022,
-        sourceType: 'script',
+        sourceType: 'module',
         locations: true,
       });
     } catch (err) {
@@ -1351,12 +1602,25 @@ declare const undefined: undefined;
       const line = (node.loc && node.loc.start && node.loc.start.line) || 1;
       const column = ((node.loc && node.loc.start && node.loc.start.column) || 0) + 1;
 
-      // Disallow module imports/exports and debugger/with statements
-      if (node.type === 'ImportDeclaration' || node.type === 'ExportNamedDeclaration' || node.type === 'ExportDefaultDeclaration') {
+      // Allow @code-arena/testkit and curated safe built-in modules; block all host/IO/external imports
+      if (node.type === 'ImportDeclaration') {
+        const spec = node.source && typeof node.source.value === 'string' ? node.source.value.trim() : '';
+        if (!ALLOWED_IMPORT_MODULES.has(spec)) {
+          diagnostics.push({
+            severity: 'error',
+            code: 'SEC_MODULE',
+            message: `Importing '${spec || 'unknown'}' is blocked for security. Allowed modules: @code-arena/testkit and safe built-ins (assert, util, path, url, buffer, crypto).`,
+            line,
+            column,
+            source: 'security',
+          });
+        }
+      }
+      if (node.type === 'ExportNamedDeclaration' || node.type === 'ExportDefaultDeclaration') {
         diagnostics.push({
           severity: 'error',
           code: 'SEC_MODULE',
-          message: 'import/export statements are not allowed; describe, it, repeat, expectCase, and gen are injected globally.',
+          message: 'export statements are not allowed inside test suite generators.',
           line,
           column,
           source: 'security',
@@ -1574,6 +1838,356 @@ declare const undefined: undefined;
   }
 
   // --------------------------------------------------------------------------
+  // 5b. Pure Isomorphic Built-In Module Shims & ESM Import Rewriter
+  // --------------------------------------------------------------------------
+  function createSafeBuiltins(testkitExports, rng) {
+    const assertFn = function assertOk(cond, msg) {
+      if (!cond) throw new Error(msg || 'Assertion failed.');
+    };
+    assertFn.ok = assertFn;
+    assertFn.strictEqual = function (a, b, msg) {
+      if (!Object.is(a, b)) throw new Error(msg || `Expected ${JSON.stringify(a)} to strictly equal ${JSON.stringify(b)}`);
+    };
+    assertFn.notStrictEqual = function (a, b, msg) {
+      if (Object.is(a, b)) throw new Error(msg || `Expected values not to strictly equal ${JSON.stringify(b)}`);
+    };
+    assertFn.deepStrictEqual = function (a, b, msg) {
+      if (!deepEqual(a, b)) throw new Error(msg || `Expected ${JSON.stringify(a)} to deepStrictEqual ${JSON.stringify(b)}`);
+    };
+    assertFn.notDeepStrictEqual = function (a, b, msg) {
+      if (deepEqual(a, b)) throw new Error(msg || `Expected values not to deepStrictEqual ${JSON.stringify(b)}`);
+    };
+    assertFn.equal = assertFn.strictEqual;
+    assertFn.deepEqual = assertFn.deepStrictEqual;
+    assertFn.throws = function (fn, msg) {
+      let threw = false;
+      try { fn(); } catch { threw = true; }
+      if (!threw) throw new Error(typeof msg === 'string' ? msg : 'Expected function to throw.');
+    };
+    assertFn.doesNotThrow = function (fn, msg) {
+      try { fn(); } catch (e) { throw new Error(msg || `Unexpected error thrown: ${e && e.message ? e.message : e}`); }
+    };
+    assertFn.fail = function (msg) {
+      throw new Error(msg || 'Failed');
+    };
+    assertFn.default = assertFn;
+
+    const utilMod = Object.freeze({
+      isDeepStrictEqual: deepEqual,
+      format: function (fmt, ...args) {
+        if (typeof fmt !== 'string') return [fmt, ...args].map((v) => (typeof v === 'string' ? v : JSON.stringify(v))).join(' ');
+        let idx = 0;
+        let out = fmt.replace(/%[sdifjoO%]/g, (m) => {
+          if (m === '%%') return '%';
+          if (idx >= args.length) return m;
+          const v = args[idx++];
+          if (m === '%s') return String(v);
+          if (m === '%d' || m === '%i') return String(parseInt(v, 10));
+          if (m === '%f') return String(parseFloat(v));
+          return JSON.stringify(v);
+        });
+        while (idx < args.length) out += ' ' + (typeof args[idx] === 'string' ? args[idx] : JSON.stringify(args[idx])), idx++;
+        return out;
+      },
+    });
+
+    function normalizePosix(p) {
+      const str = String(p || '');
+      if (!str) return '.';
+      const isAbs = str.startsWith('/');
+      const trailing = str.endsWith('/') && str.length > 1;
+      const parts = str.split('/');
+      const stack = [];
+      for (const part of parts) {
+        if (!part || part === '.') continue;
+        if (part === '..') {
+          if (stack.length > 0 && stack[stack.length - 1] !== '..') stack.pop();
+          else if (!isAbs) stack.push('..');
+        } else {
+          stack.push(part);
+        }
+      }
+      let out = (isAbs ? '/' : '') + stack.join('/');
+      if (!out) out = isAbs ? '/' : '.';
+      if (trailing && !out.endsWith('/')) out += '/';
+      return out;
+    }
+
+    const pathMod = Object.freeze({
+      sep: '/',
+      delimiter: ':',
+      normalize: normalizePosix,
+      isAbsolute: (p) => String(p || '').startsWith('/'),
+      join: (...parts) => normalizePosix(parts.filter((p) => p !== '' && p != null).join('/')),
+      resolve: (...parts) => {
+        let resolved = '';
+        for (let i = parts.length - 1; i >= 0; i--) {
+          const seg = String(parts[i] || '');
+          if (!seg) continue;
+          resolved = resolved ? `${seg}/${resolved}` : seg;
+          if (seg.startsWith('/')) break;
+        }
+        return normalizePosix(resolved.startsWith('/') ? resolved : `/${resolved}`);
+      },
+      basename: (p, suffix) => {
+        const clean = String(p || '').replace(/\/+$/, '');
+        const idx = clean.lastIndexOf('/');
+        let base = idx >= 0 ? clean.slice(idx + 1) : clean;
+        if (suffix && base.endsWith(suffix)) base = base.slice(0, -suffix.length);
+        return base;
+      },
+      dirname: (p) => {
+        const clean = String(p || '').replace(/\/+$/, '');
+        const idx = clean.lastIndexOf('/');
+        if (idx < 0) return '.';
+        if (idx === 0) return '/';
+        return clean.slice(0, idx);
+      },
+      extname: (p) => {
+        const base = pathMod.basename(p);
+        const dot = base.lastIndexOf('.');
+        return dot <= 0 ? '' : base.slice(dot);
+      },
+      parse: (p) => {
+        const str = String(p || '');
+        const root = str.startsWith('/') ? '/' : '';
+        const dir = pathMod.dirname(str);
+        const base = pathMod.basename(str);
+        const ext = pathMod.extname(str);
+        const name = ext ? base.slice(0, -ext.length) : base;
+        return { root, dir, base, ext, name };
+      },
+    });
+
+    function utf8Encode(str) {
+      if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(str);
+      const bytes = [];
+      for (let i = 0; i < str.length; i++) {
+        let cp = str.charCodeAt(i);
+        if (cp < 0x80) bytes.push(cp);
+        else if (cp < 0x800) bytes.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
+        else bytes.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+      }
+      return new Uint8Array(bytes);
+    }
+
+    function utf8Decode(bytes) {
+      if (typeof TextDecoder !== 'undefined') return new TextDecoder().decode(bytes);
+      let out = '';
+      for (let i = 0; i < bytes.length; i++) out += String.fromCharCode(bytes[i]);
+      return out;
+    }
+
+    const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    function toBase64(bytes) {
+      let out = '';
+      for (let i = 0; i < bytes.length; i += 3) {
+        const a = bytes[i];
+        const b = i + 1 < bytes.length ? bytes[i + 1] : 0;
+        const c = i + 2 < bytes.length ? bytes[i + 2] : 0;
+        const trip = (a << 16) | (b << 8) | c;
+        out += B64_CHARS[(trip >> 18) & 63];
+        out += B64_CHARS[(trip >> 12) & 63];
+        out += i + 1 < bytes.length ? B64_CHARS[(trip >> 6) & 63] : '=';
+        out += i + 2 < bytes.length ? B64_CHARS[trip & 63] : '=';
+      }
+      return out;
+    }
+
+    function fromBase64(str) {
+      const clean = String(str || '').replace(/[^A-Za-z0-9+/]/g, '');
+      const out = [];
+      for (let i = 0; i < clean.length; i += 4) {
+        const n0 = B64_CHARS.indexOf(clean[i]);
+        const n1 = B64_CHARS.indexOf(clean[i + 1]);
+        const n2 = i + 2 < clean.length ? B64_CHARS.indexOf(clean[i + 2]) : -1;
+        const n3 = i + 3 < clean.length ? B64_CHARS.indexOf(clean[i + 3]) : -1;
+        out.push(((n0 << 2) | (n1 >> 4)) & 255);
+        if (n2 >= 0) out.push((((n1 & 15) << 4) | (n2 >> 2)) & 255);
+        if (n3 >= 0) out.push((((n2 & 3) << 6) | n3) & 255);
+      }
+      return new Uint8Array(out);
+    }
+
+    class SafeBuffer extends Uint8Array {
+      toString(encoding = 'utf8') {
+        const enc = String(encoding || 'utf8').toLowerCase();
+        if (enc === 'hex') return Array.from(this, (b) => b.toString(16).padStart(2, '0')).join('');
+        if (enc === 'base64') return toBase64(this);
+        return utf8Decode(this);
+      }
+      equals(other) {
+        if (!other || this.length !== other.length) return false;
+        for (let i = 0; i < this.length; i++) if (this[i] !== other[i]) return false;
+        return true;
+      }
+      static from(value, encoding = 'utf8') {
+        if (typeof value === 'string') {
+          const enc = String(encoding || 'utf8').toLowerCase();
+          if (enc === 'hex') {
+            const clean = value.replace(/[^0-9a-fA-F]/g, '');
+            const arr = new SafeBuffer(Math.floor(clean.length / 2));
+            for (let i = 0; i < arr.length; i++) arr[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+            return arr;
+          }
+          if (enc === 'base64') return new SafeBuffer(fromBase64(value));
+          return new SafeBuffer(utf8Encode(value));
+        }
+        return new SafeBuffer(value || []);
+      }
+      static alloc(size, fill = 0) {
+        const b = new SafeBuffer(Math.max(0, Math.min(1024 * 64, Number(size) || 0)));
+        if (fill) b.fill(Number(fill) & 255);
+        return b;
+      }
+      static concat(list) {
+        const arrs = Array.isArray(list) ? list : [];
+        const total = arrs.reduce((s, a) => s + (a ? a.length : 0), 0);
+        const out = new SafeBuffer(total);
+        let off = 0;
+        for (const a of arrs) {
+          if (!a) continue;
+          out.set(a, off);
+          off += a.length;
+        }
+        return out;
+      }
+      static byteLength(value, encoding = 'utf8') {
+        return SafeBuffer.from(String(value || ''), encoding).length;
+      }
+      static isBuffer(obj) {
+        return obj instanceof SafeBuffer;
+      }
+    }
+
+    const bufferMod = Object.freeze({ Buffer: SafeBuffer, default: { Buffer: SafeBuffer } });
+    const urlMod = Object.freeze({
+      URL: typeof URL !== 'undefined' ? URL : undefined,
+      URLSearchParams: typeof URLSearchParams !== 'undefined' ? URLSearchParams : undefined,
+    });
+
+    const cryptoMod = Object.freeze({
+      randomUUID() {
+        const hex = (n) => {
+          let s = '';
+          for (let i = 0; i < n; i++) s += Math.floor(rng() * 16).toString(16);
+          return s;
+        };
+        return `${hex(8)}-${hex(4)}-4${hex(3)}-${(8 + Math.floor(rng() * 4)).toString(16)}${hex(3)}-${hex(12)}`;
+      },
+      randomInt(minOrMax, maybeMax) {
+        const lo = maybeMax === undefined ? 0 : Math.ceil(Number(minOrMax));
+        const hi = maybeMax === undefined ? Math.floor(Number(minOrMax)) : Math.floor(Number(maybeMax));
+        if (!(hi > lo)) throw new RangeError('crypto.randomInt requires max > min');
+        return lo + Math.floor(rng() * (hi - lo));
+      },
+      createHash(algorithm) {
+        let acc = String(algorithm || 'sha256') + ':';
+        const api = {
+          update(data) {
+            acc += String(data ?? '');
+            return api;
+          },
+          digest(encoding = 'hex') {
+            // Deterministic 256-bit mixing hash (pure JS, zero host IO)
+            const words = [];
+            for (let lane = 0; lane < 8; lane++) {
+              let h = (0x811c9dc5 ^ (lane * 0x9e3779b9)) >>> 0;
+              for (let i = 0; i < acc.length; i++) {
+                h ^= acc.charCodeAt(i) + ((lane + 1) * (i + 1));
+                h = Math.imul(h, 0x01000193) >>> 0;
+              }
+              words.push(h);
+            }
+            const bytes = new SafeBuffer(32);
+            for (let i = 0; i < 8; i++) {
+              bytes[i * 4] = (words[i] >>> 24) & 255;
+              bytes[i * 4 + 1] = (words[i] >>> 16) & 255;
+              bytes[i * 4 + 2] = (words[i] >>> 8) & 255;
+              bytes[i * 4 + 3] = words[i] & 255;
+            }
+            return bytes.toString(encoding === 'base64' ? 'base64' : 'hex');
+          },
+        };
+        return api;
+      },
+    });
+
+    const tkMod = Object.freeze({ ...testkitExports, default: testkitExports });
+    return {
+      '@code-arena/testkit': tkMod,
+      '@codearena/testkit': tkMod,
+      assert: assertFn,
+      'node:assert': assertFn,
+      'node:assert/strict': assertFn,
+      util: Object.freeze({ ...utilMod, default: utilMod }),
+      'node:util': Object.freeze({ ...utilMod, default: utilMod }),
+      path: Object.freeze({ ...pathMod, default: pathMod }),
+      'node:path': Object.freeze({ ...pathMod, default: pathMod }),
+      'node:path/posix': Object.freeze({ ...pathMod, default: pathMod }),
+      url: Object.freeze({ ...urlMod, default: urlMod }),
+      'node:url': Object.freeze({ ...urlMod, default: urlMod }),
+      buffer: bufferMod,
+      'node:buffer': bufferMod,
+      crypto: Object.freeze({ ...cryptoMod, default: cryptoMod }),
+      'node:crypto': Object.freeze({ ...cryptoMod, default: cryptoMod }),
+    };
+  }
+
+  function rewriteAllowedEsmImports(codeStr) {
+    // Handles: import type ...; import * as ns from '...'; import def from '...';
+    // import { a, b as c } from '...'; import def, { a } from '...'; import '...';
+    return String(codeStr || '').replace(
+      /^\s*import\s+(?:type\s+[\s\S]*?from\s+['"]([^'"]+)['"]|([\s\S]*?)\s+from\s+['"]([^'"]+)['"]|['"]([^'"]+)['"])\s*;?/gm,
+      (full, typeSpec, clause, fromSpec, sideEffectSpec) => {
+        if (typeSpec) return '';
+        const spec = (fromSpec || sideEffectSpec || '').trim();
+        if (!ALLOWED_IMPORT_MODULES.has(spec)) {
+          throw new Error(
+            `Importing '${spec}' is blocked for security. Allowed modules: @code-arena/testkit and safe built-ins (assert, util, path, url, buffer, crypto).`
+          );
+        }
+        if (!clause) return `__ca_import(${JSON.stringify(spec)});`;
+        const c = clause.trim();
+        // Namespace import: * as ns
+        const nsMatch = c.match(/^\*\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*)$/);
+        if (nsMatch) {
+          return `const ${nsMatch[1]} = __ca_import(${JSON.stringify(spec)});`;
+        }
+        // Default + named: def, { a, b as c }
+        const defNamedMatch = c.match(/^([A-Za-z_$][A-Za-z0-9_$]*)\s*,\s*\{([\s\S]*)\}$/);
+        if (defNamedMatch) {
+          const defName = defNamedMatch[1];
+          const bindings = defNamedMatch[2]
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .map((s) => s.replace(/^type\s+/, '').replace(/\s+as\s+/, ': '))
+            .join(', ');
+          return `const __ca_m_${defName} = __ca_import(${JSON.stringify(spec)}); const ${defName} = __ca_m_${defName}.default ?? __ca_m_${defName}; const { ${bindings} } = __ca_m_${defName};`;
+        }
+        // Named only: { a, b as c }
+        const namedMatch = c.match(/^\{([\s\S]*)\}$/);
+        if (namedMatch) {
+          const bindings = namedMatch[1]
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .map((s) => s.replace(/^type\s+/, '').replace(/\s+as\s+/, ': '))
+            .join(', ');
+          if (!bindings) return '';
+          return `const { ${bindings} } = __ca_import(${JSON.stringify(spec)});`;
+        }
+        // Default only: def
+        if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(c)) {
+          return `const ${c} = (__ca_import(${JSON.stringify(spec)}).default ?? __ca_import(${JSON.stringify(spec)}));`;
+        }
+        return '';
+      }
+    );
+  }
+
+  // --------------------------------------------------------------------------
   // 6. Sandboxed Execution of Test Generator Code
   // --------------------------------------------------------------------------
   function executeTestGenerator(code, options) {
@@ -1582,7 +2196,7 @@ declare const undefined: undefined;
     const sigInfo = parseFnSignature(opts.fnSignature || '');
     const tsLib = resolveTs(opts);
 
-    let jsCode = String(code || '');
+    let jsCode = rewriteAllowedEsmImports(String(code || ''));
     if (tsLib && typeof tsLib.transpileModule === 'function') {
       jsCode = tsLib.transpileModule(jsCode, {
         compilerOptions: {
@@ -1739,10 +2353,49 @@ declare const undefined: undefined;
       });
     }
 
-    // Shadow forbidden globals in the execution scope (omit 'eval'/'arguments' which are illegal param names in strict mode; they are blocked by AST & TS checks)
-    const shadowedNames = Array.from(FORBIDDEN_IDENTIFIERS).filter((n) => n !== 'eval' && n !== 'arguments');
-    const paramList = ['describe', 'it', 'test', 'repeat', 'expectCase', 'gen', 'assert', ...shadowedNames];
-    const argValues = [describe, it, it, repeat, expectCase, genApi, assertApi, ...shadowedNames.map(() => undefined)];
+    const testkitExports = { describe, it, test: it, repeat, expectCase, gen: genApi, assert: assertApi };
+    const sandboxModules = createSafeBuiltins(testkitExports, createRng(opts.seed || 'codearena-crypto-seed'));
+    function __ca_import(specifier) {
+      const key = String(specifier || '').trim();
+      if (!ALLOWED_IMPORT_MODULES.has(key) || !Object.prototype.hasOwnProperty.call(sandboxModules, key)) {
+        throw new Error(
+          `Importing '${key}' is blocked for security. Allowed modules: @code-arena/testkit and safe built-ins (assert, util, path, url, buffer, crypto).`
+        );
+      }
+      return sandboxModules[key];
+    }
+
+    // Shadow forbidden globals in the execution scope; omit any identifier explicitly bound via an allowed import
+    // (e.g. `import { Buffer } from 'node:buffer'` or `import { describe } from '@code-arena/testkit'`)
+    const localBoundRe = /\b(?:const|let|var)\s+(?:\{([^}]+)\}|([A-Za-z_$][A-Za-z0-9_$]*))/g;
+    const localDeclNames = new Set();
+    let lbm;
+    while ((lbm = localBoundRe.exec(jsCode)) !== null) {
+      if (lbm[2]) localDeclNames.add(lbm[2]);
+      if (lbm[1]) {
+        for (const seg of lbm[1].split(',')) {
+          const parts = seg.split(':').map((x) => x.trim()).filter(Boolean);
+          const name = parts[parts.length - 1];
+          if (name && /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name)) localDeclNames.add(name);
+        }
+      }
+    }
+
+    const baseGlobals = [
+      ['describe', describe],
+      ['it', it],
+      ['test', it],
+      ['repeat', repeat],
+      ['expectCase', expectCase],
+      ['gen', genApi],
+      ['assert', assertApi],
+    ].filter(([name]) => !localDeclNames.has(name));
+
+    const shadowedNames = Array.from(FORBIDDEN_IDENTIFIERS).filter(
+      (n) => n !== 'eval' && n !== 'arguments' && !localDeclNames.has(n)
+    );
+    const paramList = ['__ca_import', ...baseGlobals.map(([n]) => n), ...shadowedNames];
+    const argValues = [__ca_import, ...baseGlobals.map(([, v]) => v), ...shadowedNames.map(() => undefined)];
 
     const runner = new Function(...paramList, `"use strict";\n${jsCode}`);
     runner(...argValues);
@@ -2019,7 +2672,7 @@ declare const undefined: undefined;
   // --------------------------------------------------------------------------
   function buildTemplateGenerator(kind) {
     if (kind === 'array') {
-      return `// @codearena/testkit — Universal Test Suite Generator
+      return `// @code-arena/testkit — Universal Test Suite Generator
 // Works across JavaScript, TypeScript, Python & C++
 
 describe('Basic', () => {
@@ -2064,7 +2717,7 @@ describe('Random', () => {
     }
 
     if (kind === 'string') {
-      return `// @codearena/testkit — Universal Test Suite Generator
+      return `// @code-arena/testkit — Universal Test Suite Generator
 
 describe('Basic', () => {
   it('reverses a standard word', () => {
@@ -2098,7 +2751,7 @@ describe('Random', () => {
     }
 
     // Default: math / two-argument starter
-    return `// @codearena/testkit — Universal Test Suite Generator
+    return `// @code-arena/testkit — Universal Test Suite Generator
 // Define Basic, Complex, and Random suites. Types are checked automatically.
 
 describe('Basic', () => {
@@ -2139,7 +2792,9 @@ describe('Random', () => {
     VALID_SUITES,
     MAX_REPEAT_COUNT,
     MAX_TOTAL_TESTS,
+    ALLOWED_IMPORT_MODULES,
     TESTKIT_DTS,
+    TESTKIT_MODULES_DTS,
     SAFE_ES_LIB_DTS,
     createRng,
     createGen,

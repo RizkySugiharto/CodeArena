@@ -1,7 +1,7 @@
 // ============================================================================
 // CodeArena Production-Grade Documentation Hub (/docs)
 // Role-based guides (Creator, Solver, Party Competitor, General User & Reviewer),
-// instant full-text search, copyable snippets & live @codearena/testkit playground.
+// instant full-text search, copyable snippets & live @code-arena/testkit playground.
 // ============================================================================
 (function () {
   'use strict';
@@ -42,24 +42,154 @@
     }
   };
 
+  const DOCS_KEYWORDS = {
+    control: new Set([
+      'if', 'else', 'for', 'while', 'do', 'switch', 'case', 'default', 'break', 'continue',
+      'return', 'try', 'catch', 'finally', 'throw', 'import', 'export', 'from', 'as', 'await',
+      'yield', 'of', 'in', 'new', 'typeof', 'instanceof', 'extends', 'implements', 'keyof',
+      'infer', 'and', 'or', 'not', 'then', 'end', 'elseif', 'until', 'elif', 'with', 'pass', 'raise',
+    ]),
+    storage: new Set([
+      'const', 'let', 'var', 'function', 'class', 'interface', 'type', 'enum', 'declare',
+      'namespace', 'readonly', 'public', 'private', 'protected', 'async', 'static', 'module',
+      'def', 'local', 'struct', 'template', 'typename', 'auto', 'void', 'true', 'false',
+      'null', 'undefined', 'None', 'True', 'False', 'nil', 'nullptr',
+    ]),
+    types: new Set([
+      'string', 'number', 'boolean', 'unknown', 'any', 'never', 'object', 'Array', 'ReadonlyArray',
+      'Record', 'ReturnType', 'Promise', 'SuiteName', 'ExpectCaseSpec', 'ArrayGenOptions',
+      'StringArrayGenOptions', 'GraphEdgeOptions', 'TestKitGen', 'TestKitAssert', 'DryRunResult',
+      'DryRunCaseOptions', 'SuiteTimeLimits', 'GeneratedTestCase', 'int', 'long', 'double',
+      'float', 'bool', 'size_t', 'vector', 'ListNode', 'TreeNode', 'SafeBuffer',
+    ]),
+  };
+
+  function highlightDocsCode(code, lang) {
+    const l = String(lang || 'typescript').trim().toLowerCase();
+    const src = String(code || '');
+
+    if (l === 'bash' || l === 'sh' || l === 'shell' || l === 'cli') {
+      return src
+        .split('\n')
+        .map((line) => {
+          if (/^\s*#/.test(line)) return `<span class="ca-tok-comment">${esc(line)}</span>`;
+          return esc(line)
+            .replace(/^(\s*)(npm|pnpm|yarn|bun|npx|node|tsx|git|cd|mkdir)\b/, '$1<span class="ca-tok-cmd">$2</span>')
+            .replace(/(\s)(--?[a-zA-Z0-9-]+)/g, '$1<span class="ca-tok-flag">$2</span>')
+            .replace(/(@[a-z0-9-]+\/[a-z0-9.-]+)/g, '<span class="ca-tok-string">$1</span>');
+        })
+        .join('\n');
+    }
+
+    if (l === 'json') {
+      const jsonRe = /("(?:\\.|[^"\\])*")(\s*:)?|\b(true|false|null)\b|\b(-?\d+(?:\.\d+)?(?:e[+-]?\d+)?)\b/g;
+      let out = '';
+      let last = 0;
+      let m;
+      while ((m = jsonRe.exec(src)) !== null) {
+        if (m.index > last) out += esc(src.slice(last, m.index));
+        const [full, str, colon, kw, num] = m;
+        if (str) {
+          out += colon
+            ? `<span class="ca-tok-key">${esc(str)}</span>${esc(colon)}`
+            : `<span class="ca-tok-string">${esc(str)}</span>`;
+        } else if (kw) {
+          out += `<span class="ca-tok-storage">${esc(kw)}</span>`;
+        } else if (num) {
+          out += `<span class="ca-tok-number">${esc(num)}</span>`;
+        } else {
+          out += esc(full);
+        }
+        last = jsonRe.lastIndex;
+      }
+      if (last < src.length) out += esc(src.slice(last));
+      return out;
+    }
+
+    const tokenRe =
+      l === 'python' || l === 'py'
+        ? /(#[^\n]*)|('{3}[\s\S]*?'{3}|"{3}[\s\S]*?"{3}|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")|\b(\d+(?:\.\d+)?(?:e[+-]?\d+)?)\b|\b([A-Za-z_][A-Za-z0-9_]*)\b(?=\s*\()|\b([A-Za-z_][A-Za-z0-9_]*)\b/g
+        : l === 'lua'
+        ? /(--\[\[[\s\S]*?\]\]|--[^\n]*)|('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")|\b(\d+(?:\.\d+)?(?:e[+-]?\d+)?)\b|\b([A-Za-z_][A-Za-z0-9_]*)\b(?=\s*\()|\b([A-Za-z_][A-Za-z0-9_]*)\b/g
+        : /(\/\*\*[\s\S]*?\*\/|\/\*[\s\S]*?\*\/|\/\/[^\n]*)|(`(?:\\.|[^`\\])*`|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")|\b(\d+(?:\.\d+)?(?:e[+-]?\d+)?)\b|\b([A-Za-z_$][A-Za-z0-9_$]*)\b(?=\s*\()|\b([A-Za-z_$][A-Za-z0-9_$]*)\b/g;
+
+    let out = '';
+    let last = 0;
+    let m;
+    while ((m = tokenRe.exec(src)) !== null) {
+      if (m.index > last) out += esc(src.slice(last, m.index));
+      const [full, comment, str, num, fnCall, ident] = m;
+      if (comment) {
+        out += `<span class="ca-tok-comment">${esc(comment)}</span>`;
+      } else if (str) {
+        out += `<span class="ca-tok-string">${esc(str)}</span>`;
+      } else if (num) {
+        out += `<span class="ca-tok-number">${esc(num)}</span>`;
+      } else if (fnCall) {
+        const cls = DOCS_KEYWORDS.control.has(fnCall)
+          ? 'ca-tok-keyword'
+          : DOCS_KEYWORDS.storage.has(fnCall)
+          ? 'ca-tok-storage'
+          : 'ca-tok-fn';
+        out += `<span class="${cls}">${esc(fnCall)}</span>`;
+      } else if (ident) {
+        if (DOCS_KEYWORDS.control.has(ident)) out += `<span class="ca-tok-keyword">${esc(ident)}</span>`;
+        else if (DOCS_KEYWORDS.storage.has(ident)) out += `<span class="ca-tok-storage">${esc(ident)}</span>`;
+        else if (DOCS_KEYWORDS.types.has(ident) || /^[A-Z][A-Za-z0-9_]+$/.test(ident)) out += `<span class="ca-tok-type">${esc(ident)}</span>`;
+        else out += `<span class="ca-tok-prop">${esc(ident)}</span>`;
+      } else {
+        out += esc(full);
+      }
+      last = tokenRe.lastIndex;
+    }
+    if (last < src.length) out += esc(src.slice(last));
+    return out;
+  }
+
   function codeBlock(title, lang, code) {
-    const encoded = encodeURIComponent(code.trim());
+    const raw = String(code || '').trim();
+    const encoded = encodeURIComponent(raw);
+    const lines = raw.split('\n');
+    const isCli = ['bash', 'sh', 'shell', 'cli'].includes(String(lang || '').trim().toLowerCase());
+    const showLineNumbers = lines.length >= 4 && !isCli;
+    const highlightedLines = highlightDocsCode(raw, lang).split('\n');
+    const bodyHtml = showLineNumbers
+      ? highlightedLines
+          .map(
+            (hl, i) =>
+              `<div class="ca-code-line"><span class="ca-code-ln">${i + 1}</span><span class="ca-code-text">${hl || ' '}</span></div>`
+          )
+          .join('')
+      : highlightedLines.join('\n');
+
     return `
-      <div class="rounded-md border border-light-outline dark:border-dark-outline bg-light-surface dark:bg-dark-surface overflow-hidden my-3">
+      <div class="rounded-md border border-light-outline dark:border-dark-outline bg-[#0b101b] overflow-hidden my-3 shadow-sm">
         <div class="px-3 py-1.5 bg-light-surface-container-high dark:bg-dark-surface-container-high border-b border-light-outline dark:border-dark-outline flex items-center justify-between gap-2 font-mono text-[11px]">
-          <div class="flex items-center gap-2">
-            <span class="text-cyan-stack font-semibold">${esc(title)}</span>
-            <span class="px-1.5 py-0.5 rounded bg-light-surface dark:bg-dark-surface text-light-on-surface-variant dark:text-dark-on-surface-variant uppercase text-[10px]">${esc(lang)}</span>
+          <div class="flex items-center gap-2 min-w-0">
+            <span class="text-cyan-stack font-semibold truncate">${esc(title)}</span>
+            <span class="px-1.5 py-0.5 rounded bg-light-surface dark:bg-dark-surface text-light-on-surface-variant dark:text-dark-on-surface-variant uppercase text-[10px] shrink-0">${esc(lang)}</span>
           </div>
-          <button type="button" onclick="docsCopySnippet(this, '${encoded}')" class="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-light-outline dark:border-dark-outline hover:border-cyan-stack text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-cyan-stack">
+          <button type="button" onclick="docsCopySnippet(this, '${encoded}')" class="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-light-outline dark:border-dark-outline hover:border-cyan-stack text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-cyan-stack shrink-0">
             <span class="material-symbols-outlined text-[14px]">content_copy</span>
             <span>Copy</span>
           </button>
         </div>
-        <pre class="p-3.5 overflow-x-auto font-mono text-[12px] leading-6 text-light-on-surface dark:text-dark-on-surface"><code>${esc(code.trim())}</code></pre>
+        <pre class="ca-code-pre"><code>${bodyHtml}</code></pre>
       </div>
     `;
   }
+
+  const DOCS_INSTALL_MANAGERS = [
+    { id: 'npm', label: 'npm', cmd: 'npm install --save-dev @code-arena/testkit' },
+    { id: 'pnpm', label: 'pnpm', cmd: 'pnpm add -D @code-arena/testkit' },
+    { id: 'yarn', label: 'yarn', cmd: 'yarn add -D @code-arena/testkit' },
+    { id: 'bun', label: 'bun', cmd: 'bun add -d @code-arena/testkit' },
+  ];
+
+  window.docsSelectPkgManager = function (pmId) {
+    docState.pkgManager = pmId;
+    renderDocs();
+  };
 
   function callout(tone, icon, title, bodyHtml) {
     const styles = {
@@ -80,7 +210,7 @@
   }
 
   // --------------------------------------------------------------------------
-  // Interactive Playground Presets for @codearena/testkit
+  // Interactive Playground Presets for @code-arena/testkit
   // --------------------------------------------------------------------------
   const PLAYGROUND_PRESETS = {
     valid: {
@@ -88,7 +218,9 @@
       fnSignature: 'twoSumSorted(nums: number[], target: number): number[]',
       solutionCode: `function twoSumSorted(nums, target) {\n  let l = 0, r = nums.length - 1;\n  while (l < r) {\n    const sum = nums[l] + nums[r];\n    if (sum === target) return [l, r];\n    if (sum < target) l++;\n    else r--;\n  }\n  return [-1, -1];\n}`,
       limits: { basic: 50, complex: 120, random: 100 },
-      code: `describe('Basic', () => {\n  it('finds pair at start', () => {\n    expectCase({ args: [[2, 7, 11, 15], 9], expected: [0, 1] });\n  });\n  it('finds pair in middle', () => {\n    expectCase({ args: [[1, 3, 4, 8, 12], 12], expected: [2, 3] });\n  });\n});\n\ndescribe('Complex', () => {\n  it('returns [-1, -1] when no pair exists', () => {\n    expectCase({ args: [[1, 2, 3, 4], 99], expected: [-1, -1], tags: ['no-match'] });\n  });\n  it('handles negative values', () => {\n    expectCase({ args: [[-10, -3, 0, 5, 9], -5], expected: [0, 3], tags: ['negative'] });\n  });\n});\n\ndescribe('Random', () => {\n  repeat(8, (i) => {\n    const nums: number[] = gen.uniqueInts(gen.int(4, 14), -50, 50, { sorted: true });\n    const a = gen.int(0, nums.length - 2);\n    const b = gen.int(a + 1, nums.length - 1);\n    const target: number = nums[a] + nums[b];\n    it(\`random sorted pair #\${i + 1}\`, () => {\n      // Omit expected -> auto-computed from Reference Solution!\n      expectCase({ args: [nums, target] });\n    });\n  });\n});`,
+      code: `import { describe, it, expectCase, repeat, gen } from '@code-arena/testkit';
+
+describe('Basic', () => {\n  it('finds pair at start', () => {\n    expectCase({ args: [[2, 7, 11, 15], 9], expected: [0, 1] });\n  });\n  it('finds pair in middle', () => {\n    expectCase({ args: [[1, 3, 4, 8, 12], 12], expected: [2, 3] });\n  });\n});\n\ndescribe('Complex', () => {\n  it('returns [-1, -1] when no pair exists', () => {\n    expectCase({ args: [[1, 2, 3, 4], 99], expected: [-1, -1], tags: ['no-match'] });\n  });\n  it('handles negative values', () => {\n    expectCase({ args: [[-10, -3, 0, 5, 9], -5], expected: [0, 3], tags: ['negative'] });\n  });\n});\n\ndescribe('Random', () => {\n  repeat(8, (i) => {\n    const nums: number[] = gen.uniqueInts(gen.int(4, 14), -50, 50, { sorted: true });\n    const a = gen.int(0, nums.length - 2);\n    const b = gen.int(a + 1, nums.length - 1);\n    const target: number = nums[a] + nums[b];\n    it(\`random sorted pair #\${i + 1}\`, () => {\n      // Omit expected -> auto-computed from Reference Solution!\n      expectCase({ args: [nums, target] });\n    });\n  });\n});`,
     },
     missingSuite: {
       label: 'Missing Random Suite',
@@ -126,13 +258,114 @@
       tagline: 'Author multi-language challenges, write typed test suite generators, enforce performance limits, and publish interactive lessons.',
       sections: [
         {
+          id: 'testkit-install',
+          title: 'Installation & Local Setup (@code-arena/testkit)',
+          badge: 'Package Setup',
+          keywords: 'install npm pnpm yarn bun package testkit local dryRunCase setup vscode ide import',
+          render: () => {
+            const activePm = DOCS_INSTALL_MANAGERS.find((m) => m.id === (docState.pkgManager || 'npm')) || DOCS_INSTALL_MANAGERS[0];
+            return `
+            <p class="text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant leading-relaxed">
+              Install <code class="font-mono text-cyan-stack">@code-arena/testkit</code> locally in your TypeScript/Node.js project to get full VS Code IntelliSense, strict typechecking, and local <code class="font-mono text-emerald-heap">dryRunCase()</code> execution before pasting your test suite into Creator Studio.
+            </p>
+            <div class="my-4 rounded-md border border-light-outline dark:border-dark-outline bg-light-surface-container-low dark:bg-dark-surface-container-low overflow-hidden">
+              <div class="px-3 py-2 border-b border-light-outline dark:border-dark-outline flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-1.5 font-mono text-[11px]">
+                  ${DOCS_INSTALL_MANAGERS.map(
+                    (pm) => `
+                    <button type="button" onclick="docsSelectPkgManager('${pm.id}')" class="px-2.5 py-1 rounded border transition-colors ${
+                      activePm.id === pm.id
+                        ? 'bg-light-primary-container dark:bg-dark-primary-container border-indigo-signal text-light-on-primary-container dark:text-dark-on-primary-container font-semibold'
+                        : 'bg-light-surface dark:bg-dark-surface border-light-outline dark:border-dark-outline text-light-on-surface-variant dark:text-dark-on-surface-variant hover:border-cyan-stack'
+                    }">${pm.label}</button>
+                  `
+                  ).join('')}
+                </div>
+                <button type="button" onclick="docsCopySnippet(this, '${encodeURIComponent(activePm.cmd)}')" class="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-light-outline dark:border-dark-outline hover:border-cyan-stack font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-cyan-stack">
+                  <span class="material-symbols-outlined text-[14px]">content_copy</span>
+                  <span>Copy</span>
+                </button>
+              </div>
+              <pre class="ca-code-pre"><code>${highlightDocsCode(activePm.cmd, 'bash')}</code></pre>
+            </div>
+
+            <h3 class="font-title text-title-md mt-5 mb-2">Dual Authoring: Explicit Imports or Ambient Globals</h3>
+            <p class="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mb-2">
+              CodeArena editors (<code class="font-mono">/docs</code>, New Case, and Edit Case) automatically load both ambient globals and <code class="font-mono text-cyan-stack">@code-arena/testkit</code> module declarations — plus curated pure built-ins (<code class="font-mono">assert</code>, <code class="font-mono">util</code>, <code class="font-mono">path</code>, <code class="font-mono">url</code>, <code class="font-mono">buffer</code>, <code class="font-mono">crypto</code>, with or without <code class="font-mono">node:</code>).
+            </p>
+            ${codeBlock(
+              'local-verify.ts — Author & Dry-Run Locally with @code-arena/testkit',
+              'typescript',
+              `import {
+  describe,
+  it,
+  expectCase,
+  repeat,
+  gen,
+  dryRunCase,
+  formatDryRunReport,
+} from '@code-arena/testkit';
+
+function twoSumSorted(nums: number[], target: number): [number, number] {
+  let l = 0, r = nums.length - 1;
+  while (l < r) {
+    const sum = nums[l] + nums[r];
+    if (sum === target) return [l, r];
+    if (sum < target) l++;
+    else r--;
+  }
+  return [-1, -1];
+}
+
+const report = dryRunCase({
+  fnSignature: 'twoSumSorted(nums: number[], target: number): [number, number]',
+  referenceSolution: twoSumSorted,
+  suite: () => {
+    describe('Basic', () => {
+      it('finds pair at start', () => {
+        expectCase({ args: [[2, 7, 11, 15], 9], expected: [0, 1] });
+      });
+    });
+
+    describe('Complex', () => {
+      it('returns [-1, -1] when no pair exists', () => {
+        expectCase({ args: [[1, 2, 3, 4], 99], expected: [-1, -1] });
+      });
+    });
+
+    describe('Random', () => {
+      repeat(8, (i) => {
+        const nums = gen.intArray(4, 12, -25, 25, { sorted: 'asc', unique: true });
+        const a = gen.int(0, nums.length - 2);
+        const b = gen.int(a + 1, nums.length - 1);
+        it(\`random sorted pair #\${i + 1}\`, () => {
+          expectCase({ args: [nums, nums[a] + nums[b]] });
+        });
+      });
+    });
+  },
+});
+
+console.log(formatDryRunReport(report));
+if (!report.ok) process.exit(1);`
+            )}
+            ${callout(
+              'info',
+              'security',
+              'Allowed Pure Built-In Modules in Sandbox',
+              'Inside Creator Studio and the Playground, you may import from <code>@code-arena/testkit</code> as well as pure built-ins: <code>assert</code>, <code>util</code>, <code>path</code>, <code>url</code>, <code>buffer</code>, and <code>crypto</code> (bare or <code>node:</code> prefixed). Host/IO modules like <code>fs</code>, <code>child_process</code>, <code>net</code>, <code>http</code>, <code>os</code>, and <code>vm</code> remain strictly blocked.'
+            )}
+            `;
+          },
+        },
+        {
           id: 'testkit-reference',
-          title: '@codearena/testkit: Typechecking & Suite Structure',
+          title: '@code-arena/testkit: Typechecking & Suite Structure',
           badge: 'Core Library',
           keywords: 'testkit typecheck ast acorn typescript describe it repeat expectCase validation diagnostics error codes structure security',
           render: () => `
             <p class="text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant leading-relaxed">
-              Every CodeArena challenge uses a single universal TypeScript/JavaScript <strong>Test Suite Generator</strong> powered by <code class="font-mono text-cyan-stack">@codearena/testkit</code>. Instead of manually typing static JSON rows, you write clean Codewars-style BDD code that generates <strong>Basic</strong>, <strong>Complex</strong>, and <strong>Random</strong> test suites — and CodeArena automatically runs those generated test cases across <strong>JavaScript, TypeScript, Python, and C++</strong>.
+              Every CodeArena challenge uses a single universal TypeScript/JavaScript <strong>Test Suite Generator</strong> powered by <code class="font-mono text-cyan-stack">@code-arena/testkit</code>. Instead of manually typing static JSON rows, you write clean Codewars-style BDD code that generates <strong>Basic</strong>, <strong>Complex</strong>, and <strong>Random</strong> test suites — and CodeArena automatically runs those generated test cases across <strong>JavaScript, TypeScript, Python, and C++</strong>.
             </p>
             ${callout(
               'info',
@@ -171,12 +404,12 @@ describe('Random', () => {
 });`
             )}
 
-            <h3 class="font-title text-title-md mt-6 mb-2">Official TypeScript Declarations (<code class="font-mono text-cyan-stack text-sm">@codearena/testkit</code>)</h3>
+            <h3 class="font-title text-title-md mt-6 mb-2">Official TypeScript Declarations (<code class="font-mono text-cyan-stack text-sm">@code-arena/testkit</code>)</h3>
             <p class="text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mb-2">
               These exact ambient declarations are loaded into the TypeScript 5.9 checker whenever you click <em>Typecheck &amp; Dry-Run</em> or save a case:
             </p>
             ${codeBlock(
-              '@codearena/testkit.d.ts',
+              '@code-arena/testkit.d.ts',
               'typescript',
               window.CodeArenaTestKit ? window.CodeArenaTestKit.TESTKIT_DTS : '// Load /testkit.js to inspect full declarations'
             )}
@@ -262,7 +495,7 @@ describe('Random', () => {
               <li><strong class="text-light-on-surface dark:text-dark-on-surface">01 Core Metadata:</strong> Set Title, URL Slug, Difficulty (<code class="font-mono">EASY</code>, <code class="font-mono">MEDIUM</code>, <code class="font-mono">HARD</code>, <code class="font-mono">BOSS</code>), XP &amp; Arena Points, Topic Tags, and Visibility (<code class="font-mono">PUBLIC</code> or <code class="font-mono">PRIVATE</code> with an invite code).</li>
               <li><strong class="text-light-on-surface dark:text-dark-on-surface">02 Problem Brief &amp; Function Contract:</strong> Write a crisp Markdown problem description and a typed <code class="font-mono">fnSignature</code> (e.g., <code class="font-mono text-cyan-stack">sumList(nums: number[]): number</code>). The TestKit display engine uses this signature to label every parameter and return type!</li>
               <li><strong class="text-light-on-surface dark:text-dark-on-surface">03 Multi-Language Starter &amp; Reference Solutions:</strong> Enable any combination of JavaScript, TypeScript, Python, and C++. Provide the buggy starter code solvers will debug and your clean reference solution.</li>
-              <li><strong class="text-light-on-surface dark:text-dark-on-surface">04 Test Generator &amp; Per-Suite Performance Limits:</strong> Set max performance time (in milliseconds) independently for <strong>Basic</strong>, <strong>Complex</strong>, and <strong>Random</strong> suites. Write your <code class="font-mono">@codearena/testkit</code> code and click <strong>Typecheck &amp; Dry-Run Reference Solution</strong>.</li>
+              <li><strong class="text-light-on-surface dark:text-dark-on-surface">04 Test Generator &amp; Per-Suite Performance Limits:</strong> Set max performance time (in milliseconds) independently for <strong>Basic</strong>, <strong>Complex</strong>, and <strong>Random</strong> suites. Write your <code class="font-mono">@code-arena/testkit</code> code and click <strong>Typecheck &amp; Dry-Run Reference Solution</strong>.</li>
               <li><strong class="text-light-on-surface dark:text-dark-on-surface">Publish:</strong> Click <strong>Validate &amp; Save Case</strong>. Once all 5 Save Gate checks turn green, your case is live immediately!</li>
             </ol>
             ${callout(
@@ -527,6 +760,7 @@ If partial tests pass:
     search: '',
     mobileSidebarOpen: false,
     theme: document.documentElement.classList.contains('dark') ? 'dark' : 'light',
+    pkgManager: 'npm',
     pgPreset: 'valid',
     pgFnSignature: PLAYGROUND_PRESETS.valid.fnSignature,
     pgSolutionCode: PLAYGROUND_PRESETS.valid.solutionCode,
@@ -663,15 +897,15 @@ If partial tests pass:
             </label>
           </div>
 
-          <div class="grid grid-cols-1 lg:grid-cols-12 gap-3">
-            <label class="lg:col-span-7 flex flex-col gap-1">
+          <div class="flex flex-col gap-4">
+            <div class="flex flex-col gap-1.5 w-full min-w-0">
               <span class="font-mono text-[11px] text-cyan-stack">test-suite.generator.ts</span>
-              <textarea id="docs-pg-generator" data-ca-ide="true" data-ca-lang="typescript" data-ca-filename="test-suite.generator.ts" data-ca-min-height="280" rows="14" spellcheck="false" wrap="off" oninput="window._docsUpdatePg('pgCode', this.value)" class="w-full rounded p-3 bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline font-mono text-[12px] leading-5 whitespace-pre overflow-x-auto">${esc(docState.pgCode)}</textarea>
-            </label>
-            <label class="lg:col-span-5 flex flex-col gap-1">
+              <textarea id="docs-pg-generator" data-ca-ide="true" data-ca-lang="typescript" data-ca-filename="test-suite.generator.ts" data-ca-min-height="340" data-ca-minimap="off" rows="16" spellcheck="false" wrap="off" oninput="window._docsUpdatePg('pgCode', this.value)" class="w-full rounded p-3 bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline font-mono text-[12px] leading-5 whitespace-pre overflow-x-auto">${esc(docState.pgCode)}</textarea>
+            </div>
+            <div class="flex flex-col gap-1.5 w-full min-w-0">
               <span class="font-mono text-[11px] text-emerald-heap">reference-solution.js</span>
-              <textarea id="docs-pg-solution" data-ca-ide="true" data-ca-lang="javascript" data-ca-filename="reference-solution.js" data-ca-min-height="280" rows="14" spellcheck="false" wrap="off" oninput="window._docsUpdatePg('pgSolutionCode', this.value)" class="w-full rounded p-3 bg-light-surface dark:bg-dark-surface border border-emerald-heap/40 font-mono text-[12px] leading-5 text-emerald-heap whitespace-pre overflow-x-auto">${esc(docState.pgSolutionCode)}</textarea>
-            </label>
+              <textarea id="docs-pg-solution" data-ca-ide="true" data-ca-lang="javascript" data-ca-filename="reference-solution.js" data-ca-min-height="240" data-ca-minimap="off" rows="12" spellcheck="false" wrap="off" oninput="window._docsUpdatePg('pgSolutionCode', this.value)" class="w-full rounded p-3 bg-light-surface dark:bg-dark-surface border border-emerald-heap/40 font-mono text-[12px] leading-5 text-emerald-heap whitespace-pre overflow-x-auto">${esc(docState.pgSolutionCode)}</textarea>
+            </div>
           </div>
 
           ${r ? `
@@ -923,7 +1157,7 @@ If partial tests pass:
 
       <footer class="border-t border-light-outline dark:border-dark-outline bg-light-surface-container dark:bg-dark-surface-container mt-8">
         <div class="max-w-7xl mx-auto px-3 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-2 font-mono text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
-          <span>CodeArena Documentation Hub · @codearena/testkit v1.0</span>
+          <span>CodeArena Documentation Hub · @code-arena/testkit v1.0</span>
           <div class="flex items-center gap-4">
             <a href="/" class="hover:text-cyan-stack">Home</a>
             <a href="/cases" class="hover:text-cyan-stack">Practice</a>

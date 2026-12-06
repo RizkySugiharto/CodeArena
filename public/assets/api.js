@@ -341,6 +341,20 @@
     getPageTrace: (id) =>
       request(`/api/v1/pages/trace/${encodeURIComponent(id)}`, { method: 'GET' }),
     getPageSettings: () => request('/api/v1/pages/settings', { method: 'GET' }),
+    getPageCaseResults: (idOrSlug) =>
+      request(`/api/v1/pages/case-results${toQuery({ case: idOrSlug })}`, { method: 'GET' }),
+    getPageCaseOverview: (idOrSlug) =>
+      request(`/api/v1/pages/case-overview${toQuery({ id: idOrSlug })}`, { method: 'GET' }),
+    getPageArena: (params) =>
+      request(`/api/v1/pages/arena${toQuery(params)}`, { method: 'GET' }),
+    getPageLesson: (id) =>
+      request(`/api/v1/pages/lesson${toQuery({ id })}`, { method: 'GET' }),
+    getPageStudioCase: (id) =>
+      request(`/api/v1/pages/studio-case${toQuery({ id })}`, { method: 'GET' }),
+    getPageStudioLesson: (id) =>
+      request(`/api/v1/pages/studio-lesson${toQuery({ id })}`, { method: 'GET' }),
+    getPageInvite: (code) =>
+      request(`/api/v1/pages/invite${toQuery({ code })}`, { method: 'GET', noCache: true }),
 
     // Paginated Lazy-Load Endpoints
     listCasesPage: (params, fetchOpts = {}) =>
